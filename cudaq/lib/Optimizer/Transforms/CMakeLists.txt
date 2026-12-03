@@ -35,6 +35,7 @@ add_cudaq_library(OptTransforms
   DecompositionPatternSelection.cpp
   DesugarCableOps.cpp
   DistributedDeviceCall.cpp
+  EraseIdle.cpp
   EraseNoise.cpp
   EraseNopCalls.cpp
   EraseQEC.cpp

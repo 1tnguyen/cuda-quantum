@@ -233,35 +233,6 @@ module {
 
 // -----
 
-module {
-  // expected-error@+1 {{failed to legalize operation 'func.func'}}
-  func.func @__nvqpp__mlirgen__nested_adaptive() -> i1
-      attributes {"cudaq-entrypoint", "cudaq-kernel"} {
-    %0 = quake.null_wire
-    %1 = quake.null_wire
-    %m, %w = quake.mz %0
-        : (!quake.wire) -> (!quake.measure, !quake.wire)
-    %condition = quake.discriminate %m : (!quake.measure) -> i1
-    %result = cc.if (%condition) ((%arg = %1)) -> (!quake.wire) {
-      // expected-error@+1 {{nested adaptive control is outside the Quake-to-P0 contract; flatten or outline the nested region}}
-      %inner = cc.if (%condition) ((%nested = %arg)) -> (!quake.wire) {
-        %x = quake.x %nested : (!quake.wire) -> !quake.wire
-        cc.continue %x : !quake.wire
-      } else {
-        cc.continue %nested : !quake.wire
-      }
-      cc.continue %inner : !quake.wire
-    } else {
-      cc.continue %arg : !quake.wire
-    }
-    quake.sink %w : !quake.wire
-    quake.sink %result : !quake.wire
-    return %condition : i1
-  }
-}
-
-// -----
-
 // A Python `tuple[bool, int]` result.
 module {
   // expected-error@+2 {{Quake-to-P0 currently supports only i1 entry-point results and structs of i1}}

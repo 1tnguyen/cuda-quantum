@@ -39,7 +39,8 @@ from cudaq.logical.gadgets import (
 )
 from cudaq.logical.protocols.definition import ProtocolDefinition
 from cudaq.logical.architecture.logical import CapabilityKey
-from ..std import LogicalActionRef, LogicalInstrumentRef, ResourceFlowRef
+from ..std import (BlockReadout, LogicalActionRef, LogicalInstrumentRef,
+                   MemoryCycle, ResourceFlowRef)
 from .build import (
     Build,
     EvidenceRecord,
@@ -253,6 +254,16 @@ def _matches_objective_name(lowering, kind, family, objective) -> bool:
     else:
         expected = getattr(declared, "name", str(declared))
     return objective == expected
+
+
+@dataclass(frozen=True)
+class _BlockReadoutGroup:
+    input_patch_owner: Any
+    cycle: GadgetDefinition | None
+    repetitions: int
+    folded: bool
+    readout: GadgetDefinition
+    measurements: tuple
 
 
 class _ObjectiveCoverage:
@@ -667,9 +678,12 @@ class _P1ToP2:
         self.trajectory_lowerings = {}
         self.value_map = {}
         self._concrete_resource_events = {}
+        self.next_idle_round = 0
         self.block_state = {}
         self.open_packed_preparation_blocks = set()
         self.packed_readout_preserves: dict[str, bool] = {}
+        self.block_readout_entries = {}
+        self.block_readout_members = set()
         self.standard_instruments = {}
         # MLIR Python type printing crosses the native boundary and is much
         # more expensive than a predicate lookup.  Paper-scale packed kernels
@@ -1138,6 +1152,7 @@ class _P1ToP2:
         self._validate_packed_root_boundaries()
         self._validate_packed_preparations()
         self._analyze_packed_lifetimes()
+        self._select_block_readouts()
         self._select_sites()
         has_quantum = any(
             self._is_logical_value(value)
@@ -1744,6 +1759,8 @@ class _P1ToP2:
                     "lvm.prepare", "lvm.apply", "lvm.measure"
             }:
                 continue
+            if operation in self.block_readout_members:
+                continue
             handle = self._site_handle(operation)
             if handle.symbol in self.selected_sites:
                 continue
@@ -2187,6 +2204,137 @@ class _P1ToP2:
                     f"logical states ({requested}); use homogeneous preparation "
                     "or an unpacked realization")
 
+    def _select_block_readouts(self):
+        """Fuse a straight-line run of block idles and a full same-basis read.
+
+        A gadget returns bits in encoding-port order. Each original measure
+        keeps its own SSA result, including when the kernel permutes its return.
+        Only constants may intervene between the matched operations.
+        """
+        candidates = [
+            g for g in self.fixed
+            if isinstance(g.implements, (BlockReadout, MemoryCycle))
+        ]
+        if not candidates:
+            return
+        operations = [
+            view.operation
+            for view in self.kernel.regions[0].blocks[0].operations
+            if view.operation.name != "arith.constant"
+        ]
+        for index, first in enumerate(operations):
+            if first.name != "lvm.measure" or first in self.block_readout_members:
+                continue
+            binding = self.value_bindings.get(first.operands[0])
+            if binding is None or binding.block is None:
+                continue
+            width = binding.encoding.code.k
+            reads = tuple(operations[index:index + width])
+            axis = _basis(first.attributes["basis"]).upper()
+            if len(reads) != width or any(op.name != "lvm.measure" or _basis(
+                    op.attributes["basis"]).upper() != axis for op in reads):
+                continue
+            owners = [self.value_bindings.get(op.operands[0]) for op in reads]
+            if (any(owner is None or owner.block != binding.block
+                    for owner in owners) or
+                {owner.logical_index for owner in owners} != set(range(width))):
+                continue
+            placements = tuple(owner.placement for owner in owners)
+            available = [
+                g for g in candidates if
+                self._architecture_allows(g, placements) and _requirements_met(
+                    g, placements, self.device, self.binding_by_name) and
+                _same_encoding(self.transaction,
+                               _candidate_code(g)[1], binding.encoding)
+            ]
+            readouts = [
+                g for g in available
+                if isinstance(g.implements, BlockReadout) and
+                g.implements.basis == axis and g.implements.arity == width
+            ]
+            if not readouts:
+                continue
+            start = index
+            rounds = 0
+            folded = False
+            while start and operations[start - 1].name == "lvm.idle":
+                idle = operations[start - 1]
+                if any(
+                        self._owner_key(v) != binding.block
+                        for v in idle.operands[:-1]):
+                    break
+                count = self._constant_int(idle.operands[-1])
+                if count < 0:
+                    raise ValueError("memory idle rounds must be nonnegative")
+                folded |= count > 1
+                rounds += count
+                start -= 1
+            cycles = [
+                g for g in available if isinstance(g.implements, MemoryCycle)
+            ]
+            if len(cycles) > 1:
+                raise ValueError(
+                    "ambiguous memory cycle for packed block readout")
+            cycle = next(iter(cycles), None)
+            repeats, tail = divmod(
+                rounds, cycle.implements.rounds) if cycle else (0, rounds)
+            matching = [g for g in readouts if g.implements.idle_rounds == tail]
+            if not matching and cycle is None:
+                # A plain block readout leaves preceding idles to their usual
+                # device realization if no gadget covers that entire prefix.
+                matching = [
+                    g for g in readouts if g.implements.idle_rounds == 0
+                ]
+                start = index
+            if len(matching) != 1:
+                raise ValueError(
+                    f"expected one {axis} block readout with {tail} idle rounds"
+                )
+            self.block_readout_entries[operations[start]] = _BlockReadoutGroup(
+                operations[start].operands[0], cycle, repeats, folded,
+                matching[0], reads)
+            for read in reads:
+                handle = self._site_handle(read)
+                self.selected_sites[handle.symbol] = _SelectedSite(
+                    read, handle, tuple(matching), matching[0])
+            self.block_readout_members.update(operations[start:index + width])
+
+    def _emit_block_readout(self, group):
+        value = self._mapped(group.input_patch_owner)
+        self.block_state.pop(self._owner_key(group.input_patch_owner), None)
+        if group.repetitions:
+            self.transaction.materialize(group.cycle)
+            args, results, _ = self.transaction.signature_of(group.cycle)
+            if list(args) != [self.patch_type
+                             ] or list(results) != [self.patch_type]:
+                raise ValueError("memory cycle must preserve one encoded patch")
+            if group.folded:
+                value, = self._emit_memory_rounds([value], [group.cycle],
+                                                  group.repetitions)
+            else:
+                for _ in range(group.repetitions):
+                    value, = self._emit_memory_rounds([value], [group.cycle], 1)
+        handle = self.transaction.materialize(group.readout)
+        args, results, _ = self.transaction.signature_of(group.readout)
+        if list(args) != [self.patch_type] or list(results) != [
+                op.result.type for op in group.measurements
+        ]:
+            raise ValueError(
+                "block readout must consume one patch and return one bit per logical port"
+            )
+        bits = self._insert(self.ip,
+                            "fabric.call",
+                            operands=[value],
+                            results=results,
+                            attributes={
+                                "callee":
+                                    mlir_ir.FlatSymbolRefAttr.get(
+                                        handle.symbol, context=self.context)
+                            }).results
+        for op in group.measurements:
+            port = self.value_bindings[op.operands[0]].logical_index
+            self.value_map[op.result] = bits[port]
+
     def _analyze_packed_lifetimes(self):
         """Derive packed readout liveness and reject premature disposal."""
 
@@ -2322,6 +2470,8 @@ class _P1ToP2:
                 raise ValueError(
                     f"{operation.name} is missing its inline site ordinal")
             handle = self._site_handle(operation)
+            if operation in self.block_readout_members:
+                continue
             preserve_packed_owner = (
                 handle.objective in {"measure_x", "measure_z"} and
                 self.packed_readout_preserves.get(handle.symbol, False))
@@ -3239,47 +3389,71 @@ class _P1ToP2:
                     "several linked memory realizations implement idle for "
                     f"code {self.code.name if self.code else '?'}; select one "
                     f"explicitly: {names}")
+            if not candidates and any(
+                    isinstance(g.implements, MemoryCycle) and
+                    self._architecture_allows(g, placements) and
+                    _same_encoding(self.transaction,
+                                   _candidate_code(g)[1], self.encoding)
+                    for g in self.fixed):
+                raise ValueError(
+                    "periodic memory requires a contiguous idle and full block readout"
+                )
             self._memory_choices[key] = candidates[0] if candidates else None
         return self._memory_choices[key]
 
-    def _emit_memory_realization(self, value, realization, rounds):
-        """Emit the selected memory realization for one idle workload.
+    def _emit_memory_rounds(self, inputs, realizations, rounds):
+        """Run each distinct patch's memory gadget once per shared round."""
+        handles = [
+            self.transaction.materialize(g) if g is not None else None
+            for g in realizations
+        ]
+        shared = len(inputs) > 1 and any(handles)
+        round_attrs = {}
+        if shared:
+            round_attrs["syndrome_round"] = _i64(self.context,
+                                                 self.next_idle_round)
+            self.next_idle_round += 1
 
-        One iteration is one call; several stay folded as ``cflow.repeat``
-        so estimate cost never scales with the round count.
-        """
-        handle = self.transaction.materialize(realization)
+        def iteration(ip, values, count):
+            outputs = []
+            for value, handle in zip(values, handles, strict=True):
+                if handle is None:
+                    call = self._insert(
+                        ip,
+                        "fabric.idle",
+                        operands=[value],
+                        results=[self.patch_type],
+                        attributes={"rounds": _i64(self.context, count)})
+                else:
+                    call = self._insert(ip,
+                                        "fabric.call",
+                                        operands=[value],
+                                        results=[self.patch_type],
+                                        attributes={
+                                            **round_attrs, "callee":
+                                                mlir_ir.FlatSymbolRefAttr.get(
+                                                    handle.symbol,
+                                                    context=self.context)
+                                        })
+                outputs.append(call.result)
+            return outputs
 
-        def emit_call(ip, operand):
-            call = self._insert(
-                ip,
-                "fabric.call",
-                operands=[operand],
-                results=[self.patch_type],
-                attributes={
-                    "callee":
-                        mlir_ir.FlatSymbolRefAttr.get(handle.symbol,
-                                                      context=self.context)
-                },
-            )
-            return call.result
-
-        if rounds == 1:
-            return emit_call(self.ip, value)
-        repeat = self._insert(
-            self.ip,
-            "cflow.repeat",
-            operands=[value],
-            results=[self.patch_type],
-            attributes={"count": _i64(self.context, rounds)},
-            regions=1,
-        )
+        if rounds <= 1 or not any(handles):
+            return iteration(self.ip, inputs, rounds)
+        types = [self.patch_type] * len(inputs)
+        repeat = self._insert(self.ip,
+                              "cflow.repeat",
+                              operands=inputs,
+                              results=types,
+                              attributes={"count": _i64(self.context, rounds)},
+                              regions=1)
         with self.location:
-            body = repeat.regions[0].blocks.append(self.patch_type)
+            body = repeat.regions[0].blocks.append(*types)
         body_ip = mlir_ir.InsertionPoint(body)
-        iterated = emit_call(body_ip, body.arguments[0])
-        self._insert(body_ip, "cflow.yield", operands=[iterated])
-        return repeat.result
+        self._insert(body_ip,
+                     "cflow.yield",
+                     operands=iteration(body_ip, body.arguments, 1))
+        return list(repeat.results)
 
     def _materialize_action_site(self, selected):
         """Materialize the code-agnostic P1 site referenced by P2 evidence."""
@@ -3858,6 +4032,11 @@ class _P1ToP2:
         projected_request.attributes["consumer_objective"] = objective
 
     def _convert(self, operation):
+        if operation in self.block_readout_members:
+            group = self.block_readout_entries.get(operation)
+            if group is not None:
+                self._emit_block_readout(group)
+            return
         name = operation.name
         if name == "lvm.call":
             self._convert_call_scope(operation)
@@ -4113,27 +4292,22 @@ class _P1ToP2:
                                              operation.results):
                 groups.setdefault(self._owner_key(old_input), []).append(
                     (old_input, old_result))
-            for block, values in groups.items():
+            if rounds < 0:
+                raise ValueError("memory idle rounds must be nonnegative")
+            inputs, realizations = [], []
+            for values in groups.values():
                 placements = tuple(
                     binding.placement
                     for old_input, _ in values
                     for binding in (self._binding_for_value(old_input),)
                     if binding is not None)
-                realization = (self._memory_realization(placements)
-                               if rounds > 0 else None)
-                mapped_input = self._mapped(values[0][0])
-                if realization is None:
-                    idle = self._insert(
-                        self.ip,
-                        "fabric.idle",
-                        operands=[mapped_input],
-                        results=[self.patch_type],
-                        attributes={"rounds": _i64(self.context, rounds)},
-                    )
-                    result = idle.result
-                else:
-                    result = self._emit_memory_realization(
-                        mapped_input, realization, rounds)
+                realizations.append(
+                    self._memory_realization(placements) if rounds else None)
+                inputs.append(self._mapped(values[0][0]))
+            results = self._emit_memory_rounds(inputs, realizations, rounds)
+            for (block, values), result in zip(groups.items(),
+                                               results,
+                                               strict=True):
                 for _old_input, old_result in values:
                     self.value_map[old_result] = result
                 self.block_state[block] = result

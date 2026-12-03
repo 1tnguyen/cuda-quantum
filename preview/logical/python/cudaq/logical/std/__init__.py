@@ -46,6 +46,37 @@ class LogicalInstrumentRef:
 
 
 @dataclass(frozen=True, slots=True)
+class MemoryCycle(LogicalActionRef):
+    rounds: int
+
+
+def memory_cycle(rounds: int) -> MemoryCycle:
+    """A block-preserving extraction circuit covering a full carrier period."""
+    if type(rounds) is not int or rounds < 1:
+        raise ValueError("a memory cycle needs a positive integer round count")
+    return MemoryCycle(f"memory_cycle_{rounds}", 1, rounds)
+
+
+@dataclass(frozen=True, slots=True)
+class BlockReadout(LogicalInstrumentRef):
+    basis: str
+    idle_rounds: int
+
+
+def block_readout(basis: str,
+                  width: int,
+                  *,
+                  idle_rounds: int = 0) -> BlockReadout:
+    """Measure every logical port in index order after the specified idles."""
+    if basis not in ("X", "Z") or type(width) is not int or width < 1:
+        raise ValueError("block readout requires X or Z and a positive width")
+    if type(idle_rounds) is not int or idle_rounds < 0:
+        raise ValueError("idle_rounds must be a nonnegative integer")
+    return BlockReadout(f"block_measure_{basis.lower()}_{width}_{idle_rounds}",
+                        width, width, basis, idle_rounds)
+
+
+@dataclass(frozen=True, slots=True)
 class ResourceFlowRef:
     kind: str
     resource: "ResourceKind"

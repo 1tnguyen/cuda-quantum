@@ -3900,6 +3900,18 @@ class PyASTBridge(ast.NodeVisitor):
                             quake.DiscriminateOp(resTy, handle).result)
                         return
 
+                    if node.func.attr == "idle":
+                        if not node.args or node.keywords:
+                            self.emitFatalError(
+                                "cudaq.idle expects one or more qubits", node)
+                        targets = self.__groupValues(node.args, [(1, -1)])
+                        if any(not quake.RefType.isinstance(q.type)
+                               for q in targets):
+                            self.emitFatalError(
+                                "cudaq.idle expects qubit operands", node)
+                        quake.IdleOp([], targets)
+                        return
+
                     if node.func.attr in ("detector", "logical_observable",
                                           "detectors"):
                         return self._lowerQECOp(node)

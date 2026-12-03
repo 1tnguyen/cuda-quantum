@@ -1180,25 +1180,25 @@ private:
 } // namespace
 
 namespace {
-/// The reset operation is a bit of an oddball and doesn't support the
-/// QuakeOperator interface. Handle it special for now.
-class ResetOpPattern : public OpRewritePattern<cudaq::quake::ResetOp> {
+/// Thread a scalar reference through a non-unitary operation with one wire
+/// result.
+template <typename Op>
+class ScalarWirePattern : public OpRewritePattern<Op> {
 public:
-  ResetOpPattern(MLIRContext *ctx, const QuantumRefAnalysis &refAnalysis)
-      : OpRewritePattern(ctx), refAnalysis(refAnalysis) {}
+  ScalarWirePattern(MLIRContext *ctx, const QuantumRefAnalysis &refAnalysis)
+      : OpRewritePattern<Op>(ctx), refAnalysis(refAnalysis) {}
 
-  LogicalResult matchAndRewrite(cudaq::quake::ResetOp op,
+  LogicalResult matchAndRewrite(Op op,
                                 PatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
     auto wireTy = cudaq::quake::WireType::get(rewriter.getContext());
-    auto opnd = op.getTargets();
+    auto opnd = op->getOperand(0);
     assert(opnd.getType() == cudaq::quake::RefType::get(rewriter.getContext()));
     if (!isValuePromoted(opnd, refAnalysis))
       return failure();
     Value target = cudaq::quake::UnwrapOp::create(rewriter, loc, wireTy, opnd);
-    auto newOp =
-        cudaq::quake::ResetOp::create(rewriter, loc, TypeRange{wireTy}, target);
-    rewriter.replaceOpWithNewOp<cudaq::quake::WrapOp>(op, newOp.getResult(0),
+    auto newOp = Op::create(rewriter, loc, TypeRange{wireTy}, target);
+    rewriter.replaceOpWithNewOp<cudaq::quake::WrapOp>(op, newOp->getResult(0),
                                                       opnd);
     return success();
   }
@@ -1222,6 +1222,49 @@ public:
       return failure();
     Value target = cudaq::quake::UnwrapOp::create(rewriter, loc, wireTy, opnd);
     rewriter.replaceOpWithNewOp<cudaq::quake::SinkOp>(op, target);
+    return success();
+  }
+
+private:
+  const QuantumRefAnalysis &refAnalysis;
+};
+
+/// Promote each reference in a shared idle without splitting the round.
+class IdleWirePattern : public OpRewritePattern<cudaq::quake::IdleOp> {
+public:
+  IdleWirePattern(MLIRContext *ctx, const QuantumRefAnalysis &refAnalysis)
+      : OpRewritePattern(ctx), refAnalysis(refAnalysis) {}
+
+  LogicalResult matchAndRewrite(cudaq::quake::IdleOp op,
+                                PatternRewriter &rewriter) const override {
+    auto targets = op.getTargets();
+    if (!hasValuePromotedRef(op, refAnalysis))
+      return failure();
+    SmallVector<Value> operands;
+    SmallVector<Type> results;
+    auto wireTy = cudaq::quake::WireType::get(rewriter.getContext());
+    for (Value target : targets) {
+      if (isValuePromoted(target, refAnalysis))
+        target = cudaq::quake::UnwrapOp::create(rewriter, op.getLoc(), wireTy,
+                                                target);
+      operands.push_back(target);
+      if (target.getType() == wireTy)
+        results.push_back(wireTy);
+    }
+    auto idle =
+        cudaq::quake::IdleOp::create(rewriter, op.getLoc(), results, operands);
+    SmallVector<Value> replacements;
+    auto wires = idle.getWires().begin();
+    for (auto [before, after] : llvm::zip(targets, operands)) {
+      if (after.getType() != wireTy)
+        continue;
+      Value wire = *wires++;
+      if (before == after)
+        replacements.push_back(wire);
+      else
+        cudaq::quake::WrapOp::create(rewriter, op.getLoc(), wire, before);
+    }
+    rewriter.replaceOp(op, replacements);
     return success();
   }
 
@@ -2022,15 +2065,15 @@ public:
     auto func = getOperation();
     auto *ctx = &getContext();
     RewritePatternSet patterns(ctx);
-    patterns.insert<WRAPPER_QUANTUM_OPS, ResetOpPattern, DeallocOpPattern,
-                    EvinceOpPattern>(ctx, refAnalysis);
+    patterns
+        .insert<WRAPPER_QUANTUM_OPS, ScalarWirePattern<cudaq::quake::ResetOp>,
+                IdleWirePattern, DeallocOpPattern, EvinceOpPattern>(
+            ctx, refAnalysis);
     ConversionTarget target(*ctx);
-    target
-        .addDynamicallyLegalOp<RAW_QUANTUM_OPS, cudaq::quake::ResetOp,
-                               cudaq::quake::DeallocOp, cudaq::quake::EvinceOp>(
-            [&](Operation *op) {
-              return !hasValuePromotedRef(op, refAnalysis);
-            });
+    target.addDynamicallyLegalOp<RAW_QUANTUM_OPS, cudaq::quake::ResetOp,
+                                 cudaq::quake::IdleOp, cudaq::quake::DeallocOp,
+                                 cudaq::quake::EvinceOp>(
+        [&](Operation *op) { return !hasValuePromotedRef(op, refAnalysis); });
     target.addLegalOp<cudaq::quake::UnwrapOp, cudaq::quake::WrapOp,
                       cudaq::quake::NullWireOp, cudaq::quake::SinkOp>();
     if (failed(applyPartialConversion(func, target, std::move(patterns)))) {

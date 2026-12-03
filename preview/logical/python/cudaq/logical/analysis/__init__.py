@@ -9,7 +9,8 @@
 
 from importlib import import_module
 
-from .chain import derive_edem_chain
+from .chain import compose_gadget_layers, derive_edem_chain, selected_gadget_layers
+from .readout import ReadoutPlan, selected_readout_plan
 from .stim import to_stim_dem
 from .evidence import Provenance, citation, computation, report, user_assertion
 from .edem import (ElementaryFault, FaultSet, PauliInsertion, edem_from_gadget,
@@ -52,6 +53,10 @@ __all__ = [
     "PauliInsertion",
     "edem_from_gadget",
     "derive_edem_chain",
+    "selected_gadget_layers",
+    "ReadoutPlan",
+    "selected_readout_plan",
+    "compose_gadget_layers",
     "to_stim_dem",
     "standard_depolarizing_faults",
     "EvidencePolicy",

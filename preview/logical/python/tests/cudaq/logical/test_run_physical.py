@@ -935,6 +935,42 @@ class QuakeSource:
         return self.make()
 
 
+def test_report_whole_shot_acceptance(target):
+    @cql.protocol
+    def selections(keep: bool, reject: bool) -> bool:
+        cql.postselect(keep, expected=True)
+        cql.postselect(reject, expected=False)
+        return reject
+
+    build = physical_build(selections)
+    with pytest.raises(RuntimeError, match="post-selects shots"):
+        build.to_quake()
+    kernel = build.postselected_kernel()
+    for keep in (False, True):
+        for reject in (False, True):
+            assert cudaq.run(kernel, keep, reject, shots_count=1) == [
+                [reject, keep and not reject]
+            ]
+
+    assert cudaq.run(cql.compile(x_then_mz).postselected_kernel(),
+                     shots_count=1) == [[True, True]]
+
+
+def test_conditional_selection_requires_an_explicit_result(target):
+    @cql.protocol
+    def conditional_select(branch: bool, keep: bool) -> bool:
+        def selected(value):
+            cql.postselect(value, expected=True)
+            return (value,)
+
+        result, = cql.ops.cond(branch, carries=(keep,), then=selected,
+                               else_=lambda value: (value,))
+        return result
+
+    with pytest.raises(RuntimeError, match="unconditional selection predicates"):
+        physical_build(conditional_select).postselected_kernel()
+
+
 def test_to_quake_inspection_and_lifetime(target):
     build = cql.compile(x_then_mz)
     source = build.to_mlir()

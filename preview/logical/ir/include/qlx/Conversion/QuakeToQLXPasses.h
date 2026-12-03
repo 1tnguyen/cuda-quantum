@@ -29,6 +29,10 @@ struct QuakeToQLXPipelineOptions
       llvm::cl::desc("Source entry point to import; forwarded to "
                      "convert-quake-to-qlx"),
       llvm::cl::init("")};
+  Option<bool> foldPreparationH{
+      *this, "fold-preparation-h",
+      llvm::cl::desc("Select plus preparation for a Hadamard on a fresh zero"),
+      llvm::cl::init(false)};
 };
 
 /// Add the QLX-side boundary cleanup (`prepare-quake-for-qlx`) to `pm`. Its

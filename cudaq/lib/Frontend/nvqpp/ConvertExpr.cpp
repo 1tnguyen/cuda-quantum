@@ -2212,6 +2212,11 @@ bool QuakeBridgeVisitor::lowerCall(clang::CallExpr *x, OperandStack &stack) {
                                         reportNegateError, /*adjoint=*/true,
                                         isControl);
 
+    if (funcName == "idle") {
+      if (!negations.empty())
+        reportNegateError();
+      return cudaq::quake::IdleOp::create(builder, loc, TypeRange{}, args);
+    }
     if (funcName == "reset") {
       if (!negations.empty())
         reportNegateError();

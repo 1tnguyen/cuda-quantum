@@ -22,6 +22,7 @@ void buildQuakeToQLXPipeline(mlir::OpPassManager &pm,
   buildPrepareQuakeForQLXPipeline(pm);
   ConvertQuakeToQLXOptions convertOptions;
   convertOptions.entryPoint = options.entryPoint;
+  convertOptions.foldPreparationH = options.foldPreparationH;
   pm.addPass(qlx::createConvertQuakeToQLX(convertOptions));
 }
 

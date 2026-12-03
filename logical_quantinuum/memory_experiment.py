@@ -1,14 +1,15 @@
 # ============================================================================ #
-# Copyright (c) 2026 NVIDIA Corporation & Affiliates.                            #
+# Copyright (c) 2026 NVIDIA Corporation & Affiliates.                          #
 # All rights reserved.                                                         #
 #                                                                              #
-# This source code and the accompanying materials are made available under      #
-# the terms of the Apache License 2.0 which accompanies this distribution.       #
+# This source code and the accompanying materials are made available under     #
+# the terms of the Apache License 2.0 which accompanies this distribution.     #
 # ============================================================================ #
-"""P0 surface memory -> composed DEM and ordinary CUDA-Q execution.
+"""Surface-code memory from a CUDA-Q kernel with explicit idle rounds.
 
 This file contains all example glue; it imports no other example modules.
-The two paths independently lower the same P0 kernel with the same device.
+Logical imports the Quake kernel and lowers it on the same device for both
+error-model construction and execution.
 CUDA-QX configures nv-qldpc from the model and corrects each shot in the kernel.
 All generated artifacts default to build/logical-memory.
 """
@@ -162,22 +163,17 @@ def parse_args(argv=None):
     return args
 
 
-# Total extraction rounds, including one in preparation and one in readout.
-num_rounds = 12
+@cudaq.kernel
+def memory(num_rounds: int) -> bool:
+    q = cudaq.qubit()
+    # Preparation and readout each include one extraction round.
+    for _ in range(num_rounds - 2):
+        cudaq.idle(q)
+    return mz(q)
+
+
 if __name__ == "__main__":
     args = parse_args()
-    num_rounds = args.num_rounds
-
-
-@cql.program
-def memory() -> bool:
-    q = cql.prepare_zero()
-    for _ in range(num_rounds - 2):
-        q = cql.idle(q, rounds=1)
-    return cql.measure_z(q)
-
-
-if __name__ == "__main__":
     # Bind Logical's generic packed-record interface to CUDA-QX callbacks.
     # These names belong to the runtime library loaded below. The same
     # cc.device_call IR is used locally and on Quantinuum; CUDA-Q owns the
@@ -188,11 +184,12 @@ if __name__ == "__main__":
                                   correction="get_corrections_ui64",
                                   session_id=0)
     device = memory_device(args.distance, decoder=decoder)
-    # Analysis: independently compile the same P0 kernel to its selected P2
-    # gadgets. Our Python range loop expands during authoring, so calls() gives
-    # every occurrence in order, including repeated calls to the SEC gadget.
-    # It is a call-site query, not a runtime trace of adaptive control flow.
-    p2 = cql.compile(memory,
+    # Unroll the specialized loop so the DEM sees every extraction in shot order.
+    target = cql.targets.Target.from_device("surface_memory", device)
+    target.compile_target.stages[0].ir_output_profile.unroll_loops = "all"
+    logical = cql.compiler.import_quake(
+        cudaq.compile(memory, args.num_rounds, target=target))
+    p2 = cql.compile(logical,
                      pipeline=cql.compiler.pipelines.qec(),
                      device=device)
     selected = p2.definitions[p2.root.symbol].calls()
@@ -227,7 +224,7 @@ if __name__ == "__main__":
     configuration.decoders = [config]
 
     # Independently lower the same P0 program through the official path.
-    physical = cql.compile(memory,
+    physical = cql.compile(logical,
                            pipeline=cql.compiler.pipelines.physical(),
                            device=device)
     # The selected gadgets carry fabric.submit_syndrome/decode_bit through

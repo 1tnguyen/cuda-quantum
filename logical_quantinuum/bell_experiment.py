@@ -1,9 +1,9 @@
 # ============================================================================ #
-# Copyright (c) 2026 NVIDIA Corporation & Affiliates.                            #
+# Copyright (c) 2026 NVIDIA Corporation & Affiliates.                          #
 # All rights reserved.                                                         #
 #                                                                              #
-# This source code and the accompanying materials are made available under      #
-# the terms of the Apache License 2.0 which accompanies this distribution.       #
+# This source code and the accompanying materials are made available under     #
+# the terms of the Apache License 2.0 which accompanies this distribution.     #
 # ============================================================================ #
 """Surface-code Bell experiment from Fig. 6 of arXiv:2609.13087.
 
@@ -27,8 +27,8 @@ The simulated noise is independent depolarization on each CX operand.
 
 import argparse
 
+import cudaq
 import cudaq.logical as cql
-import cudaq_edem as edem
 from cudaq.logical.architectures import surface
 
 if __package__:
@@ -37,31 +37,12 @@ else:
     from surface_experiment import run_decoded
 
 
-def bell_layers(memory, gates):
-    """Each tuple is one EDEM layer, ordered from the left patch to the right."""
-    return (
-        (memory.prepare_plus, memory.prepare_zero),
-        (memory.syndrome_extraction, memory.syndrome_extraction),
-        (gates.transversal_cx,),
-        (memory.syndrome_extraction, memory.syndrome_extraction),
-        (memory.measure_z_data, memory.measure_z_data),
-    )
-
-
-def bell_protocol(layers, code):
-    # Execute the same gadget occurrences and wire order used to build the EDEM.
-    prep, before_cx, (cx,), after_cx, mz = layers
-
-    @cql.protocol
-    def bell() -> tuple[bool, bool]:
-        left = prep[0](cql.ops.allocate_patch(code, region='compute'))
-        right = prep[1](cql.ops.allocate_patch(code, region='compute'))
-        left, right = before_cx[0](left), before_cx[1](right)
-        left, right = cx(left, right)
-        left, right = after_cx[0](left), after_cx[1](right)
-        return mz[0](left), mz[1](right)
-
-    return bell
+@cudaq.kernel
+def bell() -> tuple[bool, bool]:
+    q = cudaq.qvector(2)
+    h(q[0])
+    x.ctrl(q[0], q[1])
+    return mz(q[0]), mz(q[1])
 
 
 def main(args):
@@ -72,16 +53,7 @@ def main(args):
         logical_readout='get_logical_measurements_ui64',
         num_observables=2)
     memory = surface.interleaved_nz_definitions(args.distance, decoder=decoder)
-    layers = bell_layers(memory, surface.definitions(args.distance))
-    gadgets = tuple(dict.fromkeys(g for layer in layers for g in layer))
-    # Tensor the independent maps on each layer and connect the patch ports
-    # across layers. The CX is one two-patch map.
-    noise = cql.compiler.IndependentCXDepolarizingNoise(probability=args.p)
-    models = {g: cql.analysis.edem_from_gadget(g, noise=noise) for g in gadgets}
-    model = edem.compose_chain(
-        [edem.tensor_product([models[g] for g in layer]) for layer in layers])
-    results = run_decoded(bell_protocol(layers, memory.code), memory.code, 2,
-                          layers, gadgets, model, args.p, args.shots)
+    results = run_decoded(bell, (), memory, args.p, args.shots)
     # Each MZ returns its own corrected bit. Unequal bits fail the Bell ZZ check.
     errors = sum(left ^ right for left, right in results)
     print(

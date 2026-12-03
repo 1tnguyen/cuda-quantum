@@ -74,7 +74,9 @@ def ConvertQuakeToQLX : Pass<"convert-quake-to-qlx", "mlir::ModuleOp"> {
     Option<"entryPoint", "entry-point", "std::string",
            /*default=*/"\"\"",
            "Source entry point to import; abbreviated names are accepted only "
-           "when they identify exactly one entry">
+           "when they identify exactly one entry">,
+    Option<"foldPreparationH", "fold-preparation-h", "bool", "false",
+           "Fold a Hadamard on a freshly prepared zero into plus preparation">
   ];
   let dependentDialects = [
     "qlx::QLXDialect",

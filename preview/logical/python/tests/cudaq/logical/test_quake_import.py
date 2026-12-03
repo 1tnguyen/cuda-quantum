@@ -171,6 +171,81 @@ def test_live_module_import_preserves_source_without_reparsing(monkeypatch):
                                  }
 
 
+def test_idle_rounds_survive_logical_import_only():
+
+    @cudaq.kernel
+    def kernel() -> bool:
+        q = cudaq.qubit()
+        x(q)
+        cudaq.idle(q)
+        cudaq.idle(q)
+        return mz(q)
+
+    logical = cql.compiler.import_quake(
+        cudaq.compile(kernel, target=cql.targets.estimator))
+    assert logical.to_mlir().count("qlx.idle") == 2
+    assert "quake.idle" not in str(cudaq.compile(kernel).mlir_module)
+    assert list(cudaq.run(kernel, shots_count=4)) == [True] * 4
+
+
+def test_import_measurement_parity_keeps_operands_and_tuple_order():
+
+    @cudaq.kernel
+    def kernel() -> tuple[bool, bool]:
+        q = cudaq.qvector(2)
+        a = mz(q[0])
+        b = mx(q[1])
+        return b, a ^ b
+
+    imported = cql.compiler.import_quake(
+        cudaq.compile(kernel, target=cql.targets.estimator))
+    ops = list(imported.definitions[imported.root.symbol].op.regions[0]
+               .blocks[0].operations)
+    parity, = (op for op in ops if op.operation.name == "qlx.xor")
+    assert list(ops[-1].operands) == [parity.operands[1], parity.result]
+    assert parity.operands[0] != parity.operands[1]
+
+
+def test_shared_idle_threads_both_qubits_through_one_round():
+
+    @cudaq.kernel
+    def kernel() -> tuple[bool, bool]:
+        q = cudaq.qvector(2)
+        x(q[1])
+        cudaq.idle(q[0], q[1])
+        return mz(q[0]), mz(q[1])
+
+    logical = cql.compiler.import_quake(
+        cudaq.compile(kernel, target=cql.targets.estimator))
+    program = logical.definitions[logical.root.symbol].op
+    idle, = (op for op in program.regions[0].blocks[0].operations
+             if op.operation.name == "qlx.idle")
+    assert len(idle.operands) == 3  # Both qubits and the round count.
+    assert len(idle.results) == 2
+    assert "quake.idle" not in str(cudaq.compile(kernel).mlir_module)
+    assert all(
+        tuple(bits) == (False, True)
+        for bits in cudaq.run(kernel, shots_count=4))
+
+
+def test_adjoint_reverses_idle_with_its_neighboring_gate():
+
+    @cudaq.kernel
+    def gates(q: cudaq.qubit):
+        cudaq.idle(q)
+        x(q)
+
+    @cudaq.kernel
+    def kernel() -> bool:
+        q = cudaq.qubit()
+        cudaq.adjoint(gates, q)
+        return mz(q)
+
+    p0 = cql.compiler.import_quake(
+        cudaq.compile(kernel, target=cql.targets.estimator)).to_mlir()
+    assert p0.index("qlx.action<x>") < p0.index("qlx.idle")
+
+
 @pytest.mark.parametrize("live_module", [False, True])
 def test_compiled_kernel_import_preserves_source(live_module):
 
@@ -567,10 +642,17 @@ def test_quake_import_rejects_unsupported_gate():
         cql.compiler.import_quake(UNSUPPORTED_PHASED_RX)
 
 
-def test_quake_import_rejects_nested_adaptive_control():
-    with pytest.raises(RuntimeError,
-                       match="flatten or outline the nested region"):
-        cql.compiler.import_quake(NESTED_ADAPTIVE_CONTROL)
+def test_quake_import_preserves_nested_adaptive_control():
+    build = cql.compiler.import_quake(NESTED_ADAPTIVE_CONTROL)
+    assert str(build.definitions[build.root.symbol].op).count("cflow.if") == 2
+
+
+def test_conditional_readout_requires_matching_live_wires_at_join():
+    source = NESTED_ADAPTIVE_CONTROL.replace(
+        "%x = quake.x %b : (!quake.wire) -> !quake.wire",
+        "%m2, %x = quake.mz %b : (!quake.wire) -> (!quake.measure, !quake.wire)")
+    with pytest.raises(RuntimeError, match="branches must agree on live wires"):
+        cql.compiler.import_quake(source)
 
 
 def test_quake_import_rejects_reference_semantics():
@@ -743,3 +825,17 @@ def test_quake_import_rotation_logical_estimate():
 def test_quake_import_rejects_controlled_rotation():
     with pytest.raises(RuntimeError, match="controlled rotations"):
         cql.compiler.import_quake(CONTROLLED_RZ)
+
+
+def test_fold_preparation_h_uses_only_a_fresh_zero():
+    # Both Hs act on the same logical wire, on opposite sides of the CX.
+    source = WIRE_BELL.replace("quake.t %3#0", "quake.h %3#0")
+    original = cql.compiler.import_quake(source).to_mlir()
+    folded = cql.compiler.import_quake(source,
+                                       fold_preparation_h=True).to_mlir()
+    assert original.count('qlx.prepare "zero"') == 2
+    assert original.count("#qlx.action<h>") == 2
+    assert folded.count('qlx.prepare "plus"') == 1
+    assert folded.count('qlx.prepare "zero"') == 1
+    assert folded.index("#qlx.action<cx>") < folded.index("#qlx.action<h>")
+    assert folded.count("#qlx.action<h>") == 1

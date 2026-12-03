@@ -193,6 +193,8 @@ cudaq_internal::compiler::Compiler::prepareModule(const std::string &kernelName,
   auto rawArgs = args.getTypeErased();
   auto packed = args.getPacked();
   mlir::PassManager pm(contextPtr);
+  if (!target.preserveIdle)
+    pm.addPass(cudaq::opt::createEraseIdle());
   if (!args.empty()) {
     if (printEachPass != cudaq::PrintEachPassMode::None)
       moduleOp.dump();

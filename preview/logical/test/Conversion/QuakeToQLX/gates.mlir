@@ -1,5 +1,5 @@
 // ========================================================================== //
-// Copyright (c) 2026 NVIDIA Corporation & Affiliates.                       //
+// Copyright (c) 2026 NVIDIA Corporation & Affiliates.                        //
 // All rights reserved.                                                       //
 //                                                                            //
 // This source code and the accompanying materials are made available under   //
@@ -8,6 +8,7 @@
 
 // REQUIRES: qlx-opt, cudaq-quake
 // RUN: qlx-opt --convert-quake-to-qlx --split-input-file %s | FileCheck %s --implicit-check-not=quake.
+// RUN: qlx-opt '--quake-to-qlx-pipeline=fold-preparation-h=true' --split-input-file %s | FileCheck %s --check-prefix=PREP
 
 module {
   func.func @__nvqpp__mlirgen__basic_gates() attributes {"cudaq-entrypoint", "cudaq-kernel"} {
@@ -82,3 +83,68 @@ module {
 // CHECK: %[[SW_CX2:.*]]:2 = qlx.apply #qlx.action<cx>(%[[SW_CX1]]#1, %[[SW_CX1]]#0)
 // CHECK: qlx.discard %[[SW_CX2]]#0, %[[SW_CX2]]#1
 // CHECK-NOT: qlx.apply #qlx.action<cx>
+
+// -----
+
+func.func @__nvqpp__mlirgen__memory_round() attributes {"cudaq-entrypoint", "cudaq-kernel"} {
+  %q = quake.null_wire
+  %out = quake.idle %q : (!quake.wire) -> !quake.wire
+  quake.sink %out : !quake.wire
+  return
+}
+
+// CHECK-LABEL: qlx.program @memory_round
+// CHECK: %[[Q:.*]] = qlx.prepare "zero"
+// CHECK: %[[ONE:.*]] = arith.constant 1 : index
+// CHECK: %[[OUT:.*]] = qlx.idle %[[Q]] rounds %[[ONE]]
+// CHECK: qlx.discard %[[OUT]]
+
+// -----
+
+func.func @__nvqpp__mlirgen__prepare_plus() attributes {"cudaq-entrypoint", "cudaq-kernel"} {
+  %a = quake.null_wire
+  %b = quake.null_wire
+  %plus = quake.h %a : (!quake.wire) -> !quake.wire
+  %cx:2 = quake.x [%plus] %b : (!quake.wire, !quake.wire) -> (!quake.wire, !quake.wire)
+  %h = quake.h %cx#1 : (!quake.wire) -> !quake.wire
+  quake.sink %cx#0 : !quake.wire
+  quake.sink %h : !quake.wire
+  return
+}
+
+// PREP-LABEL: qlx.program @prepare_plus
+// PREP: %[[PLUS:.*]] = qlx.prepare "plus" {allocation = 0
+// PREP-NEXT: %[[ZERO:.*]] = qlx.prepare "zero" {allocation = 1
+// PREP-NEXT: %[[CX:.*]]:2 = qlx.apply #qlx.action<cx>(%[[PLUS]], %[[ZERO]])
+// PREP-NEXT: qlx.apply #qlx.action<h>(%[[CX]]#1)
+
+// -----
+
+module {
+  func.func @__nvqpp__mlirgen__nested_adaptive() -> i1
+      attributes {"cudaq-entrypoint", "cudaq-kernel"} {
+    %0 = quake.null_wire
+    %1 = quake.null_wire
+    %m, %w = quake.mz %0
+        : (!quake.wire) -> (!quake.measure, !quake.wire)
+    %condition = quake.discriminate %m : (!quake.measure) -> i1
+    %result = cc.if (%condition) ((%arg = %1)) -> (!quake.wire) {
+      %inner = cc.if (%condition) ((%nested = %arg)) -> (!quake.wire) {
+        %x = quake.x %nested : (!quake.wire) -> !quake.wire
+        cc.continue %x : !quake.wire
+      } else {
+        cc.continue %nested : !quake.wire
+      }
+      cc.continue %inner : !quake.wire
+    } else {
+      cc.continue %arg : !quake.wire
+    }
+    quake.sink %w : !quake.wire
+    quake.sink %result : !quake.wire
+    return %condition : i1
+  }
+}
+
+// CHECK-LABEL: qlx.program @nested_adaptive
+// CHECK: cflow.if
+// CHECK: cflow.if

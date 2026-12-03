@@ -5514,6 +5514,7 @@ class _P2ToP3:
                                 key: operation.attributes[key] for key in (
                                     "resource_action_site",
                                     "resource_objective",
+                                    "syndrome_round",
                                 ) if key in operation.attributes
                             }
                             outputs = self._emit_folded_call(

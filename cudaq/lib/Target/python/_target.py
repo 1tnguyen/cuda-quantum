@@ -227,6 +227,7 @@ class CompileTarget:
     disable_qubit_mapping: bool = False
     replace_state_with_kernel: bool = False
     reset_on_random_seed_set: bool = False
+    preserve_idle: bool = False
 
     # These are aliases for some common options - not stored on the dataclass,
     # but `__init__` accepts them and passes them to `__post_init__`.

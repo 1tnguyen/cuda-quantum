@@ -6114,6 +6114,8 @@ private:
               builder.getNamedAttr("state_boundary_elided",
                                    UnitAttr::get(context)),
           };
+          if (auto round = call->getAttr("syndrome_round"))
+            attrs.push_back(builder.getNamedAttr("syndrome_round", round));
           if (callProfile)
             attrs.push_back(builder.getNamedAttr("profile", callProfile));
           if (failed(appendCallTemplateAttributes(
@@ -6423,6 +6425,8 @@ private:
           builder.getNamedAttr("instance", instance),
           builder.getNamedAttr("event_id", callEvent),
       };
+      if (auto round = call->getAttr("syndrome_round"))
+        attrs.push_back(builder.getNamedAttr("syndrome_round", round));
       if (callProfile)
         attrs.push_back(builder.getNamedAttr("profile", callProfile));
       bool elideStateBoundary =

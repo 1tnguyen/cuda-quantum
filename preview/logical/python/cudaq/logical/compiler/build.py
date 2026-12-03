@@ -2523,15 +2523,33 @@ class Build:
     def to_mlir(self) -> str:
         return self._ensure_snapshot()
 
-    def to_quake(self) -> mlir_ir.Module:
+    def to_quake(self, *, readout_plan=None) -> mlir_ir.Module:
         """Translate this physical Build to a Quake module for CUDA-Q
         algorithmic primitives like ``cudaq.run``.
+
+        A readout_plan partitions the packed record stream at first uses of
+        logical measurements and restores the requested output frame. The
+        supplied runtime decoder configuration must implement the same plan.
 
         Each call returns a new module, and the Build does not change. A
         graph that the translation does not support raises ``RuntimeError``
         with the translation's diagnostic.
         """
 
+        return self._to_quake(report_acceptance=False, readout_plan=readout_plan)
+
+    def postselected_kernel(self):
+        """Return a CUDA-Q kernel reporting the original results and acceptance.
+
+        The last result is true when all unconditional in-graph postselection
+        predicates passed. Every shot runs to completion. The caller filters
+        the returned shots. A graph with no predicates always reports true.
+        """
+        from cudaq.kernel.kernel_decorator import _kernel_from_quake
+
+        return _kernel_from_quake(self._to_quake(report_acceptance=True))
+
+    def _to_quake(self, *, report_acceptance, readout_plan=None):
         if self.root.kind != "physical_graph":
             raise ValueError(
                 "`to_quake()` requires a `Build` of a physical graph, "
@@ -2547,8 +2565,20 @@ class Build:
         from cudaq.mlir._mlir_libs import _qlxRuntime
 
         module = self._fresh_module()
-        _qlxRuntime.run_pass_capsule(
-            module, "phys-to-quake{entry=" + json.dumps(self.root.symbol) + "}")
+        if readout_plan is not None:
+            from cudaq.logical.analysis.readout import ReadoutPlan
+            if not isinstance(readout_plan, ReadoutPlan):
+                raise TypeError("readout_plan must be a ReadoutPlan")
+            graph = _top_level_symbol(module, self.root.symbol, {"phys.graph"}, "readout plan")
+            with module.context:
+                array = mlir_ir.DenseI64ArrayAttr.get
+                graph.attributes["decoder_session_ends"] = array(readout_plan.session_ends)
+                graph.attributes["decoder_frame_inputs"] = mlir_ir.ArrayAttr.get(
+                    [array(row) for row in readout_plan.frame_inputs])
+        options = "entry=" + json.dumps(self.root.symbol)
+        if report_acceptance:
+            options += " report-acceptance=true"
+        _qlxRuntime.run_pass_capsule(module, "phys-to-quake{" + options + "}")
         return module
 
     @property

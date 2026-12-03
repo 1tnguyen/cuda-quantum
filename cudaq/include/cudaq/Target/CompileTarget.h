@@ -104,6 +104,9 @@ struct CompileTarget {
   /// to emulate its behavior by inserting the corresponding kernel calls.
   bool replaceStateWithKernel = false;
 
+  /// Retain quake.idle for targets that import logical memory workloads.
+  bool preserveIdle = false;
+
   /// If the entire compilation is given by a single custom pipeline, return a
   /// pointer to it. Otherwise return `nullptr`.
   const std::string *getOverridePassPipeline() const;

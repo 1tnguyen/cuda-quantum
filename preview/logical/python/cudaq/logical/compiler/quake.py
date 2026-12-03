@@ -74,7 +74,10 @@ def _quake_plugin_path() -> str:
         f"{pkg_dir}; build the qlx-quake-plugin target.")
 
 
-def _convert_to_p0(text: str, *, root: str | None = None) -> mlir_ir.Module:
+def _convert_to_p0(text: str,
+                   *,
+                   root: str | None = None,
+                   fold_preparation_h: bool = False) -> mlir_ir.Module:
     """Convert value-semantic Quake text to a P0 module, in-process.
 
     Loads the Quake-import plugin, which registers the quake/cc dialects backed
@@ -99,10 +102,15 @@ def _convert_to_p0(text: str, *, root: str | None = None) -> mlir_ir.Module:
     native.load_plugin(_quake_plugin_path())
     context = mlir_ir.Context()
     module = mlir_ir.Module.parse(text, context)
-    return _run_quake_to_p0_pass(module, root=root)
+    return _run_quake_to_p0_pass(module,
+                                 root=root,
+                                 fold_preparation_h=fold_preparation_h)
 
 
-def convert_quake_to_p0(module, *, root: str | None = None):
+def convert_quake_to_p0(module,
+                        *,
+                        root: str | None = None,
+                        fold_preparation_h: bool = False):
     """Run the typed Quake-to-P0 pass on a live MLIR module.
 
     The module is transactionally replaced and returned; there is no file,
@@ -118,7 +126,9 @@ def convert_quake_to_p0(module, *, root: str | None = None):
     This is the low-level pass surface. Use :func:`import_quake` when a frozen,
     verified P0 :class:`Build` and import evidence are desired.
     """
-    converted = _run_quake_to_p0_pass(module, root=root)
+    converted = _run_quake_to_p0_pass(module,
+                                      root=root,
+                                      fold_preparation_h=fold_preparation_h)
     verify_linearity(converted, subject="converted Quake P0 module")
     # The closed import path intentionally transfers the converted P0 into a
     # fresh QLX context so all later-stage dialects are registered.  This
@@ -133,7 +143,10 @@ def convert_quake_to_p0(module, *, root: str | None = None):
     return module
 
 
-def _run_quake_to_p0_pass(module, *, root: str | None = None):
+def _run_quake_to_p0_pass(module,
+                          *,
+                          root: str | None = None,
+                          fold_preparation_h: bool = False):
     """Convert a live module, deferring linearity to the owning caller.
 
     ``import_quake`` checks linearity once, while it builds the immutable
@@ -149,10 +162,15 @@ def _run_quake_to_p0_pass(module, *, root: str | None = None):
     native.load_plugin(_quake_plugin_path())
     converted = mlir_ir.Module._CAPICreate(native.clone_module_capsule(module))
     pipeline = "quake-to-qlx-pipeline"
+    options = []
     if root is not None:
         if not isinstance(root, str) or not root:
             raise TypeError("root must be a non-empty CUDA-Q entry-point name")
-        pipeline += "{entry-point=" + json.dumps(root) + "}"
+        options.append("entry-point=" + json.dumps(root))
+    if fold_preparation_h:
+        options.append("fold-preparation-h=true")
+    if options:
+        pipeline += "{" + " ".join(options) + "}"
     native.run_pass_capsule(converted, pipeline)
     # CUDA-Q owns the Quake module's MLIRContext, whose registry contains only
     # the dialects required by its frontend and the P0 conversion pass.  P0 is
@@ -273,6 +291,7 @@ def import_quake(
         source: str | Path | mlir_ir.Module | CompiledModule,
         *,
         root: str | None = None,
+        fold_preparation_h: bool = False,
         source_modules: tuple[str, ...] = (),
 ) -> Build:
     """Import ``!quake.wire`` CUDA-Q Quake as a verified P0 ``Build``.
@@ -285,6 +304,8 @@ def import_quake(
     ``root`` selects the source entry before conversion and is required when
     the source contains more than one CUDA-Q entry point. An abbreviated name
     is accepted only when it identifies exactly one source entry.
+    With ``fold_preparation_h=True``, an H directly consuming a fresh
+    zero becomes a plus preparation. The default preserves source gate counts.
     ``source_modules`` explicitly links Python modules containing QEC gadgets
     needed by later P2 lowering; these links do not alter P0 conversion. The
     native pass accepts only linear value-semantics ``!quake.wire`` quantum
@@ -302,10 +323,17 @@ def import_quake(
     if isinstance(source, mlir_ir.Module):
         # Retain textual provenance without reparsing the caller's live IR.
         text, origin = str(source), "<quake>"
-        module = _run_quake_to_p0_pass(source, root=root)
+        module = _run_quake_to_p0_pass(source,
+                                       root=root,
+                                       fold_preparation_h=fold_preparation_h)
     else:
         text, origin = _text(source)
-        module = _convert_to_p0(text, root=root)
+        module = _convert_to_p0(text,
+                                root=root,
+                                fold_preparation_h=fold_preparation_h)
+    assumptions = ("preparation:pre-normalized",)
+    if fold_preparation_h:
+        assumptions += ("fold-preparation-h",)
     source_sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return _build_from_p0(
         module,
@@ -313,6 +341,6 @@ def import_quake(
         origin=origin,
         source_sha256=source_sha256,
         producer="cudaq-logical-quake-import@0.2",
-        assumptions=("preparation:pre-normalized",),
+        assumptions=assumptions,
         source_modules=source_modules,
     )

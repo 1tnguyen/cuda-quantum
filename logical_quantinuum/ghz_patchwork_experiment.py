@@ -1,9 +1,9 @@
 # ============================================================================ #
-# Copyright (c) 2026 NVIDIA Corporation & Affiliates.                            #
+# Copyright (c) 2026 NVIDIA Corporation & Affiliates.                          #
 # All rights reserved.                                                         #
 #                                                                              #
-# This source code and the accompanying materials are made available under      #
-# the terms of the Apache License 2.0 which accompanies this distribution.       #
+# This source code and the accompanying materials are made available under     #
+# the terms of the Apache License 2.0 which accompanies this distribution.     #
 # ============================================================================ #
 """Logical P2 GHZ preparation by adjacent surface-code ZZ measurements.
 
@@ -29,8 +29,8 @@ also describes routing corridors and partitioning the DEM for staged decoding.
 import argparse
 from collections import Counter
 
+import cudaq
 import cudaq.logical as cql
-import cudaq_edem as edem
 from cudaq.logical.architectures import surface
 
 if __package__:
@@ -39,74 +39,20 @@ else:
     from surface_experiment import run_decoded
 
 
-def ghz_layers(memory, seams, n, d, rounds, basis):
-    # Each lane is a sequence on one patch (or the ZZ pair). Lanes tensor
-    # together; layers compose in time. Preparation includes one SEC round.
-    sec = memory.syndrome_extraction
-    layers = [((memory.prepare_plus,),) * n]
-    layers.extend([((sec,),) * n] * (d - 1))
+@cudaq.kernel
+def ghz_surgery(n: int, x_basis: bool):
+    q = cudaq.qvector(n)
+    h(q)
     for i in range(n - 1):
-        spectators = (sec,) * d
-        layers.append((spectators,) * i + ((seams[i % 2],),) + (spectators,) *
-                      (n - i - 2))
-        layers.extend([((sec,),) * n] * rounds)
-    readout = memory.measure_z_data if basis == 'Z' else memory.measure_x_data
-    layers.append(((readout,),) * n)
-    return layers
-
-
-def record_layers(layers):
-    # CUDA-QX indexes the submitted records in P2 call order. For its record
-    # map only, visit parallel lanes left to right, preserving each SEC call.
-    n = len(layers[0])
-    yield tuple(lane[0] for lane in layers[0])
-    for layer in layers[1:-1]:
-        start = 0
-        for lane in layer:
-            width = len(lane[0].inputs)
-            for gadget in lane:
-                yield (None,) * start + (
-                    gadget,) + (None,) * (n - start - width)
-            start += width
-    yield tuple(lane[0] for lane in layers[-1])
-
-
-def ghz_protocol(layers, code, basis):
-    n = len(layers[0])
-
-    @cql.protocol
-    def ghz() -> tuple[(bool,) * n]:
-        patches = [
-            prep(cql.ops.allocate_patch(code, region='compute'))
-            for (prep,) in layers[0]
-        ]
-        joint = []
-        for layer in layers[1:-1]:
-            i = 0
-            for lane in layer:
-                for gadget in lane:
-                    if len(gadget.inputs) == 2:
-                        patches[i], patches[i + 1], bit = gadget(
-                            patches[i], patches[i + 1])
-                        joint.append(bit)
-                    else:
-                        patches[i] = gadget(patches[i])
-                i += len(lane[0].inputs)
-
-        bits = [
-            measure(patch) for (measure,), patch in zip(layers[-1], patches)
-        ]
-        if basis == 'Z':
-            # The decoder corrects fault flips in the frame-adjusted observables.
-            # The measured random ZZ branch still supplies the raw X frame.
-            prefix = joint[0]
-            for i in range(1, n):
-                if i > 1:
-                    prefix = cql.ops.xor(prefix, joint[i - 1])
-                bits[i] = cql.ops.xor(bits[i], prefix)
-        return tuple(bits)
-
-    return ghz
+        # Measuring a fresh meter after these two CXs projects onto Z_i Z_i+1.
+        meter = cudaq.qubit()
+        x.ctrl(q[i], meter)
+        x.ctrl(q[i + 1], meter)
+        mz(meter)
+    if x_basis:
+        mx(q)
+    else:
+        mz(q)
 
 
 def run(n, distance, rounds, basis, p, shots):
@@ -122,34 +68,16 @@ def run(n, distance, rounds, basis, p, shots):
         zz_surgery(memory.code, distance, bottom=bool(i), decoder=decoder)
         for i in range(min(2, n - 1))
     ]
-    layers = ghz_layers(memory, seams, n, distance, rounds, basis)
-    gadgets = tuple(
-        dict.fromkeys(g for layer in layers for lane in layer for g in lane))
-    noise = cql.compiler.IndependentCXDepolarizingNoise(probability=p)
-    models = {g: cql.analysis.edem_from_gadget(g, noise=noise) for g in gadgets}
-
-    # Compose the spectator's d extractions, tensor with the two-patch seam
-    # and other spectators, then connect the open patch ports across layers.
-    lanes = {
-        lane: edem.compose_chain([models[g] for g in lane])
-        for lane in dict.fromkeys(lane for layer in layers for lane in layer)
-    }
-    model = edem.compose_chain([
-        edem.tensor_product([lanes[lane] for lane in layer]) for layer in layers
-    ])
-
-    # EDEM observables are the n-1 ZZ results followed by n terminal bits.
-    # Returned Z_i includes ZZ_0 through ZZ_(i-1). An X frame commutes with MX.
+    # In Z, the random seam outcomes supply the X frame for the final bits.
     groups = [(*range(i), n - 1 + i) if basis == 'Z' else (n - 1 + i,)
               for i in range(n)]
-    return run_decoded(ghz_protocol(layers, memory.code, basis),
-                       memory.code,
-                       n,
-                       tuple(record_layers(layers)),
-                       gadgets,
-                       model,
+    return run_decoded(ghz_surgery, (n, basis == 'X'),
+                       memory,
                        p,
                        shots,
+                       seams=seams,
+                       rounds=rounds,
+                       prep_rounds=distance - 1,
                        observable_groups=groups)
 
 

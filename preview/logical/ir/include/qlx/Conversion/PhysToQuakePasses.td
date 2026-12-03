@@ -86,8 +86,15 @@ def PhysToQuake : Pass<"phys-to-quake", "mlir::ModuleOp"> {
       - Two or more Boolean results give one `!cc.sequence<i1>` result in
         `phys.return` order, in heap storage that the caller owns.
 
+    With `report-acceptance`, the entry appends a Boolean to these results.
+    It is true if every executed unconditional `event.selection` predicate
+    equals its declared `accept_when`. With no predicates it is true.
+    The caller receives every shot, including its ordinary results.
+    Selection sidecars and predicates nested in dynamic control flow are
+    unsupported. By default in-graph selection is also rejected.
+
     Any other form fails with a diagnostic on its operation. That covers
-    retry, post-selection, resource and factory flows, code epoch
+    retry, resource and factory flows, code epoch
     transitions, patch-granularity resources, parameterized or non-builtin
     processes, other input types, and non-Boolean results. It also covers a
     call template that replays the call enclosing it, or whose canonical body
@@ -95,7 +102,10 @@ def PhysToQuake : Pass<"phys-to-quake", "mlir::ModuleOp"> {
   }];
   let options = [
     Option<"entry", "entry", "std::string", /*default=*/"\"\"",
-           "Symbol of the phys.graph to translate">
+           "Symbol of the phys.graph to translate">,
+    Option<"reportAcceptance", "report-acceptance", "bool", "false",
+           "Append the conjunction of unconditional event.selection predicates "
+           "as a shot acceptance bit and execute the entire graph">
   ];
   let dependentDialects = [
     "cudaq::cc::CCDialect",

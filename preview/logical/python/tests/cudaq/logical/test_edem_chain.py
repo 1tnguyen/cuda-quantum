@@ -145,3 +145,21 @@ def test_surface_recipe_rejects_foreign_gadget_with_matching_code_and_name():
         cql.codes.Surface[3], name=surface.definitions(3).memory_round.name)
     with pytest.raises(ValueError, match="does not belong"):
         surface.gadget_contract(foreign)
+
+
+def test_gadget_layers_pass_the_correct_code_on_each_spectator_wire():
+    d3, d5 = (surface.definitions(d) for d in (3, 5))
+    first = (d3.prepare_zero, d5.prepare_zero)
+    last = (d3.measure_z, d5.measure_z)
+    operations = (*first, d3.memory_round, d5.memory_round, *last)
+    models = {g: cql.analysis.edem_from_gadget(g) for g in operations}
+    serial = cql.analysis.compose_gadget_layers(
+        [first, (d3.memory_round, None), (None, d5.memory_round), last], models)
+    parallel = cql.analysis.compose_gadget_layers(
+        [first, (d3.memory_round, d5.memory_round), last], models)
+    assert edem.project_DEM(serial).to_bytes() == edem.project_DEM(
+        parallel).to_bytes()
+    with pytest.raises(ValueError, match="no live input patch"):
+        cql.analysis.compose_gadget_layers([(None, d3.prepare_zero)], models)
+    with pytest.raises(ValueError, match="closed"):
+        cql.analysis.compose_gadget_layers([first], models)

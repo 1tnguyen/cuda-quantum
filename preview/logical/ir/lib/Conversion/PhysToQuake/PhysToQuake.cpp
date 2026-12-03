@@ -189,8 +189,10 @@ struct DecoderBinding {
 /// canonical call's body again, once per replay.
 class GraphLowering {
 public:
-  GraphLowering(ModuleOp module, qlx::phys::GraphOp graph)
-      : module(module), graph(graph), builder(module.getContext()) {}
+  GraphLowering(ModuleOp module, qlx::phys::GraphOp graph,
+                bool reportAcceptance)
+      : module(module), graph(graph), builder(module.getContext()),
+        reportAcceptance(reportAcceptance) {}
 
   /// Builds the entry point, or returns failure after a diagnostic.
   FailureOr<func::FuncOp> lower();
@@ -216,6 +218,7 @@ private:
   LogicalResult lowerRepeat(qlx::cflow::RepeatOp op);
   LogicalResult lowerWhile(qlx::cflow::WhileOp op);
   LogicalResult lowerOps(Block &block);
+  void finishSyndromeRound(Block::iterator first, Block::iterator end);
   SmallVector<Attribute> liveCarriers();
   void enterRegion(ValueRange arguments, ArrayRef<Attribute> carriers,
                    ValueRange physArguments);
@@ -227,6 +230,8 @@ private:
   LogicalResult lowerAllFalse(qlx::phys::AllFalseOp op);
   LogicalResult lowerReturn(qlx::phys::ReturnOp op);
   LogicalResult collectDecoders();
+  LogicalResult collectReadoutPlan();
+  unsigned sessionForReadout(size_t index) const;
   Value decoderCall(Location loc, StringRef name, ValueRange args,
                     bool returns = false);
   LogicalResult lowerDecoder(Operation *op, ValueRange records, bool terminal);
@@ -241,6 +246,10 @@ private:
   qlx::phys::GraphOp graph;
   qlx::phys::ArchitectureOp machine;
   OpBuilder builder;
+  bool reportAcceptance;
+  // Defer every use until return so a whole-shot decoder can release its
+  // observables after the final packet, even if a check was measured earlier.
+  SmallVector<std::pair<Value, bool>> selectionBits;
   SymbolTableCollection symbols;
   /// Classical values and records. A measured record maps to its
   /// `!quake.measure` until a Boolean is read from it, then to that `i1`.
@@ -269,6 +278,10 @@ private:
   /// A template that replays one of them would recurse without end.
   SmallPtrSet<Operation *, 4> activeCalls;
   llvm::MapVector<StringAttr, DecoderBinding> decoders;
+  // Optional partition of one logical-readout stream at classical first uses.
+  SmallVector<int64_t> sessionEnds;
+  SmallVector<SmallVector<unsigned>> frameInputs;
+  SmallVector<Operation *> finalSubmissions;
   // Each terminal gadget owns one observable in the configured record map.
   // Resolve its SSA value at first use, after intervening submissions.
   DenseMap<StringAttr, SmallVector<arith::ConstantIntOp>> terminalReadouts;
@@ -366,6 +379,53 @@ LogicalResult GraphLowering::collectDecoders() {
   return success();
 }
 
+unsigned GraphLowering::sessionForReadout(size_t index) const {
+  return llvm::upper_bound(sessionEnds, static_cast<int64_t>(index)) -
+         sessionEnds.begin();
+}
+
+LogicalResult GraphLowering::collectReadoutPlan() {
+  if (!graph->hasAttr("decoder_session_ends") &&
+      !graph->hasAttr("decoder_frame_inputs"))
+    return success();
+  auto ends = graph->getAttrOfType<DenseI64ArrayAttr>("decoder_session_ends");
+  auto frames = graph->getAttrOfType<ArrayAttr>("decoder_frame_inputs");
+  if (!ends || !frames || ends.size() == 0 || decoders.size() != 1)
+    return graph.emitOpError(
+        "readout plan requires one packed decoder and nonempty sessions");
+  DecoderBinding &binding = decoders.begin()->second;
+  if (!binding.logicalReadout || binding.session != 0 || frames.empty() ||
+      frames.size() > binding.numObservables)
+    return graph.emitOpError("readout plan requires logical-readout session "
+                             "zero and one frame per observable");
+  // The architecture declares capacity. A kernel may use fewer patches.
+  binding.numObservables = frames.size();
+  int64_t previous = 0;
+  for (int64_t end : ends.asArrayRef()) {
+    if (end <= previous || static_cast<uint64_t>(end) > binding.numObservables)
+      return graph.emitOpError("invalid readout session boundary");
+    sessionEnds.push_back(end);
+    previous = end;
+  }
+  if (static_cast<uint64_t>(previous) != binding.numObservables)
+    return graph.emitOpError("readout plan does not cover all observables");
+  finalSubmissions.resize(sessionEnds.size());
+  for (auto [index, attr] : llvm::enumerate(frames)) {
+    auto inputs = dyn_cast<DenseI64ArrayAttr>(attr);
+    auto session = sessionForReadout(index);
+    if (!inputs)
+      return graph.emitOpError("expected integer indices for a readout frame");
+    auto &row = frameInputs.emplace_back();
+    for (int64_t input : inputs.asArrayRef()) {
+      if (!session || input < 0 || input >= sessionEnds[session - 1])
+        return graph.emitOpError(
+            "readout frame must use a completed decoder session");
+      row.push_back(input);
+    }
+  }
+  return success();
+}
+
 Value GraphLowering::decoderCall(Location loc, StringRef name, ValueRange args,
                                  bool returns) {
   SmallVector<Type> resultTypes;
@@ -392,6 +452,10 @@ LogicalResult GraphLowering::lowerDecoder(Operation *op, ValueRange records,
   };
   auto symbol = op->getAttrOfType<FlatSymbolRefAttr>("decoder").getAttr();
   const auto &binding = decoders.find(symbol)->second;
+  if (!sessionEnds.empty() &&
+      !isa<func::FuncOp>(builder.getInsertionBlock()->getParentOp()))
+    return op->emitOpError(
+        "readout plan requires unconditional record submissions");
   if (binding.logicalReadout) {
     if (terminalReadouts[symbol].size() == binding.numObservables)
       return op->emitOpError("submits after the final decoder observable");
@@ -420,7 +484,21 @@ LogicalResult GraphLowering::lowerDecoder(Operation *op, ValueRange records,
                   terminalReadouts[symbol].size() + 1 == binding.numObservables;
       args.push_back(constant(last));
     }
-    decoderCall(loc, binding.submit.getValue(), args);
+    if (sessionEnds.empty()) {
+      decoderCall(loc, binding.submit.getValue(), args);
+    } else {
+      size_t readout = terminalReadouts[symbol].size();
+      for (size_t id = sessionForReadout(readout); id < sessionEnds.size();
+           ++id) {
+        bool final = terminal && offset + batch.size() == records.size() &&
+                     readout + 1 == static_cast<size_t>(sessionEnds[id]);
+        args.front() = constant(id);
+        args.back() = constant(final);
+        decoderCall(loc, binding.submit.getValue(), args);
+        if (final)
+          finalSubmissions[id] = &*std::prev(builder.getInsertionPoint());
+      }
+    }
   }
   if (terminal) {
     auto decode = cast<qlx::phys::DecodeBitOp>(op);
@@ -484,9 +562,10 @@ FailureOr<FunctionType> GraphLowering::entryType() {
              << ", but `phys-to-quake` translates only Boolean results: "
                 "measurement records and i1 values";
   SmallVector<Type> results;
-  if (graphType.getNumResults() == 1)
+  unsigned numResults = graphType.getNumResults() + reportAcceptance;
+  if (numResults == 1)
     results.push_back(builder.getI1Type());
-  else if (graphType.getNumResults() > 1)
+  else if (numResults > 1)
     results.push_back(cudaq::cc::SequenceType::get(builder.getI1Type()));
   return builder.getFunctionType(inputs, results);
 }
@@ -495,7 +574,7 @@ FailureOr<func::FuncOp> GraphLowering::lower() {
   // Step 1: Reject a graph that a selection sidecar post-selects.
   if (failed(checkSidecars()))
     return failure();
-  if (failed(collectDecoders()))
+  if (failed(collectDecoders()) || failed(collectReadoutPlan()))
     return failure();
   // Step 2: Compute the entry signature. This rejects the input and result
   // types that the pass does not translate, before any Quake is emitted.
@@ -534,6 +613,10 @@ FailureOr<func::FuncOp> GraphLowering::lower() {
     Value value = arith::ConstantIntOp::create(builder, graph.getLoc(),
                                                binding.session, 64);
     decoderCall(graph.getLoc(), binding.reset.getValue(), value);
+    for (size_t i = 1; i < sessionEnds.size(); ++i) {
+      Value id = arith::ConstantIntOp::create(builder, graph.getLoc(), i, 64);
+      decoderCall(graph.getLoc(), binding.reset.getValue(), id);
+    }
   }
   // Step 5: Map the graph's arguments to the entry's. An `index` argument
   // arrives as `i64` and is cast back, so cloned `index` arithmetic still
@@ -548,11 +631,11 @@ FailureOr<func::FuncOp> GraphLowering::lower() {
   }
   // Step 6: Translate each op in program order. On failure, the diagnostic is
   // already on the P3 op, and the half-built entry point is discarded.
-  for (Operation &op : graph.getBody().front())
-    if (failed(lowerOp(&op))) {
-      entry.erase();
-      return failure();
-    }
+  Block &source = graph.getBody().front();
+  if (failed(lowerOps(source)) || failed(lowerOp(source.getTerminator()))) {
+    entry.erase();
+    return failure();
+  }
   for (const auto &[symbol, binding] : decoders) {
     if (!binding.logicalReadout)
       continue;
@@ -563,7 +646,12 @@ FailureOr<func::FuncOp> GraphLowering::lower() {
                                "decoder_num_observables for ")
              << symbol;
     }
-    for (auto [index, readout] : llvm::enumerate(readouts)) {
+    // Resolve consumers first so a reconstructed parity may reference the
+    // earlier committed bits, including those otherwise unused at return.
+    for (size_t remaining = readouts.size(); remaining; --remaining) {
+      size_t index =
+          frameInputs.empty() ? readouts.size() - remaining : remaining - 1;
+      auto readout = readouts[index];
       // Lower the getter at the first consumer, including a use inside a
       // nested block. Sibling MZs can then submit before the return reads
       // either bit. The decoder owns the raw parity and applies its correction.
@@ -579,16 +667,30 @@ FailureOr<func::FuncOp> GraphLowering::lower() {
         auto word = [&](int64_t v) -> Value {
           return arith::ConstantIntOp::create(builder, loc, v, 64);
         };
+        int64_t id = binding.session;
+        size_t slot = index;
+        if (!sessionEnds.empty()) {
+          id = sessionForReadout(index);
+          slot -= id ? sessionEnds[id - 1] : 0;
+          if (!finalSubmissions[id] ||
+              !finalSubmissions[id]->isBeforeInBlock(first)) {
+            entry.erase();
+            return graph.emitOpError(
+                "logical bit consumed before final session submission");
+          }
+        }
         Value logical = decoderCall(
             loc, binding.getter.getValue(),
-            ValueRange{word(binding.session), word(index), word(1), word(0)},
-            true);
+            ValueRange{word(id), word(slot), word(1), word(0)}, true);
         Value bit =
             arith::TruncIOp::create(builder, loc, builder.getI1Type(), logical);
         if (readout.value())
           bit = arith::XOrIOp::create(
               builder, loc, bit,
               arith::ConstantIntOp::create(builder, loc, 1, 1));
+        if (!frameInputs.empty())
+          for (unsigned input : frameInputs[index])
+            bit = arith::XOrIOp::create(builder, loc, bit, readouts[input]);
         readout.getResult().replaceAllUsesWith(bit);
       }
       readout.erase();
@@ -652,9 +754,16 @@ LogicalResult GraphLowering::lowerOp(Operation *op) {
       .Case<qlx::phys::DelayOp, qlx::phys::BarrierOp, qlx::phys::MoveOp,
             qlx::event::FenceOp>([&](Operation *) { return success(); })
       .Case([&](qlx::phys::ReturnOp ret) { return lowerReturn(ret); })
-      .Case([&](qlx::event::SelectionOp selection) {
-        return selection.emitOpError(
-            "post-selects shots, which `phys-to-quake` does not support");
+      .Case([&](qlx::event::SelectionOp selection) -> LogicalResult {
+        if (!reportAcceptance)
+          return selection.emitOpError(
+              "post-selects shots, which `phys-to-quake` does not support");
+        if (!isa<func::FuncOp>(builder.getInsertionBlock()->getParentOp()))
+          return selection.emitOpError(
+              "report-acceptance requires unconditional selection predicates");
+        selectionBits.emplace_back(toBoolean(selection.getPredicate()),
+                                   selection.getAcceptWhen());
+        return success();
       })
       // A resource flow moves an opaque payload, such as a factory's magic
       // state. The graph does not state the gates that make or consume it.
@@ -1056,10 +1165,66 @@ LogicalResult GraphLowering::lowerCallTemplate(qlx::phys::CallTemplateOp op) {
 /// Lowers the ops of a call body or a control-flow region. The caller handles
 /// the terminator, because only it knows what the yielded values become.
 LogicalResult GraphLowering::lowerOps(Block &block) {
-  for (Operation &op : block.without_terminator())
+  auto ops = block.without_terminator();
+  for (auto it = ops.begin(), end = ops.end(); it != end;) {
+    Operation &op = *it++;
+    auto round = op.getAttrOfType<IntegerAttr>("syndrome_round");
+    if (!round || !isa<qlx::phys::CallOp, qlx::phys::CallTemplateOp>(op)) {
+      if (failed(lowerOp(&op)))
+        return failure();
+      continue;
+    }
+    Block *dst = builder.getInsertionBlock();
+    auto insertion = builder.getInsertionPoint();
+    Operation *before =
+        insertion == dst->begin() ? nullptr : &*std::prev(insertion);
     if (failed(lowerOp(&op)))
       return failure();
+    while (it != end &&
+           isa<qlx::phys::CallOp, qlx::phys::CallTemplateOp>(*it) &&
+           it->getAttr("syndrome_round") == round) {
+      if (failed(lowerOp(&*it++)))
+        return failure();
+    }
+    finishSyndromeRound(
+        before ? std::next(before->getIterator()) : dst->begin(), insertion);
+  }
   return success();
+}
+
+/// Issue independent quantum operations in this explicit round before reading
+/// and submitting its syndrome. Preserve gate order, packet order, SSA
+/// dependencies and all other side effects (including adaptive control).
+void GraphLowering::finishSyndromeRound(Block::iterator first,
+                                        Block::iterator end) {
+  Operation *pending = nullptr;
+  DenseSet<Operation *> classical;
+  for (Operation &op :
+       llvm::make_early_inc_range(llvm::make_range(first, end))) {
+    auto call = dyn_cast<cudaq::cc::DeviceCallOp>(op);
+    bool submit = call && llvm::any_of(decoders, [&](const auto &entry) {
+                    return entry.second.submit.getValue() == call.getCallee();
+                  });
+    if (isa<cudaq::quake::DiscriminateOp>(op) || submit ||
+        isa<arith::ConstantOp, arith::ExtUIOp, arith::ShLIOp, arith::OrIOp,
+            arith::XOrIOp>(op)) {
+      if (!pending)
+        pending = &op;
+      classical.insert(&op);
+      continue;
+    }
+    if (pending &&
+        isa<cudaq::quake::OperatorInterface, cudaq::quake::ResetOp,
+            cudaq::quake::MzOp>(op) &&
+        llvm::none_of(op.getOperands(), [&](Value v) {
+          return classical.contains(v.getDefiningOp());
+        })) {
+      op.moveBefore(pending);
+      continue;
+    }
+    pending = nullptr;
+    classical.clear();
+  }
 }
 
 /// The live carriers in resource-name order, so that the Quake is
@@ -1340,6 +1505,16 @@ LogicalResult GraphLowering::lowerReturn(qlx::phys::ReturnOp op) {
   SmallVector<Value> bits;
   for (Value operand : op.getOperands())
     bits.push_back(toBoolean(operand));
+  if (reportAcceptance) {
+    Value one = arith::ConstantIntOp::create(builder, loc, 1, 1);
+    Value accepted = one;
+    for (auto [bit, expected] : selectionBits) {
+      if (!expected)
+        bit = arith::XOrIOp::create(builder, loc, bit, one);
+      accepted = arith::AndIOp::create(builder, loc, accepted, bit);
+    }
+    bits.push_back(accepted);
+  }
   if (bits.size() <= 1) {
     func::ReturnOp::create(builder, loc, bits);
     return success();
@@ -1396,7 +1571,7 @@ public:
     for (Operation &op : *module.getBody())
       source.push_back(&op);
     // Step 3: Translate the graph into a detached entry point.
-    auto entryPoint = GraphLowering(module, graph).lower();
+    auto entryPoint = GraphLowering(module, graph, reportAcceptance).lower();
     if (failed(entryPoint)) {
       signalPassFailure();
       return;
