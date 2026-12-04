@@ -258,23 +258,31 @@ cudaq_internal::compiler::Compiler::prepareModule(const std::string &kernelName,
       pm.addPass(
           cudaq::opt::createApplySpecialization({.constantPropagation = true}));
       cudaq::opt::addAggressiveInlining(pm);
-
-      // Lower cc.device_calls
-      if (target.supportDeviceCalls) {
-        pm.addPass(cudaq::opt::createQIRDeviceCall());
-        pm.addNestedPass<func::FuncOp>(createCanonicalizerPass());
-      }
-
-      if (target.replaceStateWithKernel) {
-        pm.addNestedPass<mlir::func::FuncOp>(
-            cudaq::opt::createReplaceStateWithKernel());
-        cudaq::opt::addAggressiveInlining(pm);
-      }
     } else if (packed) {
       CUDAQ_INFO("Run Quake Synth.\n");
       pm.addPass(
           cudaq::opt::createQuakeSynthesizer(kernelName, packed->data.data()));
     }
+  }
+
+  // If the target supports device calls, always lower them, whether the kernel
+  // receives raw arguments, packed arguments, or no arguments.
+  if (target.supportDeviceCalls) {
+    pm.addPass(cudaq::opt::createQIRDeviceCall());
+    // Canonicalize the functions specialized from raw arguments.
+    if (rawArgs)
+      pm.addNestedPass<func::FuncOp>(createCanonicalizerPass());
+  }
+
+  if (rawArgs && target.replaceStateWithKernel) {
+    pm.addNestedPass<mlir::func::FuncOp>(
+        cudaq::opt::createReplaceStateWithKernel());
+    cudaq::opt::addAggressiveInlining(pm);
+  }
+
+  // Run the final module canonicalizer and optional IR printing only when the
+  // launch supplied kernel arguments.
+  if (!args.empty()) {
     pm.addPass(mlir::createCanonicalizerPass());
     if (printEachPass != cudaq::PrintEachPassMode::None)
       moduleOp.dump();

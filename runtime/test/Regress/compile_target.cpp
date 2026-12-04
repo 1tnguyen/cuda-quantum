@@ -164,21 +164,43 @@ void test_device_calls_supported(mlir::MLIRContext *ctx) {
 
   auto target = cudaq::CompileTarget{};
   target.supportDeviceCalls = true;
-  // Isolate the device-call lowering performed during argument synthesis from
+  // Isolate the device-call lowering performed during module preparation from
   // the rest of the target lowering pipeline.
   cudaq::CompileOptions options;
   options.skipTargetLoweringPipeline = true;
-  compileAndDump(ctx, "devKernel", deviceCallKernel, std::move(target),
-                 std::move(options), args);
+  compileAndDump(ctx, "devKernel", deviceCallKernel, target, options, args);
+  cudaq::KernelArgs packed(cudaq::KernelArgs::PackedArgs{&arg, sizeof(arg), 0});
+  compileAndDump(ctx, "devKernel", deviceCallKernel, target, options, packed);
+
+  const char *noArgKernel = R"#(
+func.func @__nvqpp__mlirgen__noArgKernel() attributes {"cudaq-entrypoint", "cudaq-kernel", no_this} {
+  %c = arith.constant 42 : i64
+  cc.device_call @consume(%c) : (i64) -> ()
+  return
+}
+func.func private @consume(i64) attributes {"cudaq-devicecall"}
+)#";
+  compileAndDump(ctx, "noArgKernel", noArgKernel, target, options);
+
+  target.supportDeviceCalls = false;
+  compileAndDump(ctx, "noArgKernel", noArgKernel, target, options);
 }
 
 // clang-format off
-// CHECK-LABEL: Compiled module:
-// CHECK:         func.func @__nvqpp__mlirgen__devKernel()
-// CHECK:           %[[VAL_0:.*]] = arith.constant 42 : i64
-// CHECK:           call @consume(%[[VAL_0]]) : (i64) -> ()
-// CHECK-NOT:       cc.device_call
-// CHECK:         func.func private @consume(i64) attributes {{.*}}cudaq-devicecall
+// CHECK-LABEL: func.func @__nvqpp__mlirgen__devKernel()
+// CHECK:         %[[RAW:.*]] = arith.constant 42 : i64
+// CHECK:         {{^ +}}call @consume(%[[RAW]]) : (i64) -> ()
+// CHECK:       func.func private @consume(i64) attributes {{.*}}cudaq-fnid
+// CHECK-LABEL: func.func @__nvqpp__mlirgen__devKernel()
+// CHECK:         %[[PACKED:.*]] = arith.constant 42 : i64
+// CHECK:         {{^ +}}call @consume(%[[PACKED]]) : (i64) -> ()
+// CHECK:       func.func private @consume(i64) attributes {{.*}}cudaq-fnid
+// CHECK-LABEL: func.func @__nvqpp__mlirgen__noArgKernel()
+// CHECK:         %[[CONST:.*]] = arith.constant 42 : i64
+// CHECK:         {{^ +}}call @consume(%[[CONST]]) : (i64) -> ()
+// CHECK:       func.func private @consume(i64) attributes {{.*}}cudaq-fnid
+// CHECK-LABEL: func.func @__nvqpp__mlirgen__noArgKernel()
+// CHECK:         cc.device_call @consume
 // clang-format on
 
 void test_device_calls_unsupported(mlir::MLIRContext *ctx) {
