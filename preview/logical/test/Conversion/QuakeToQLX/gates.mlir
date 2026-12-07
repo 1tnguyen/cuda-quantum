@@ -117,34 +117,3 @@ func.func @__nvqpp__mlirgen__prepare_plus() attributes {"cudaq-entrypoint", "cud
 // PREP-NEXT: %[[ZERO:.*]] = qlx.prepare "zero" {allocation = 1
 // PREP-NEXT: %[[CX:.*]]:2 = qlx.apply #qlx.action<cx>(%[[PLUS]], %[[ZERO]])
 // PREP-NEXT: qlx.apply #qlx.action<h>(%[[CX]]#1)
-
-// -----
-
-module {
-  func.func @__nvqpp__mlirgen__nested_adaptive() -> i1
-      attributes {"cudaq-entrypoint", "cudaq-kernel"} {
-    %0 = quake.null_wire
-    %1 = quake.null_wire
-    %m, %w = quake.mz %0
-        : (!quake.wire) -> (!quake.measure, !quake.wire)
-    %condition = quake.discriminate %m : (!quake.measure) -> i1
-    %result = cc.if (%condition) ((%arg = %1)) -> (!quake.wire) {
-      %inner = cc.if (%condition) ((%nested = %arg)) -> (!quake.wire) {
-        %x = quake.x %nested : (!quake.wire) -> !quake.wire
-        cc.continue %x : !quake.wire
-      } else {
-        cc.continue %nested : !quake.wire
-      }
-      cc.continue %inner : !quake.wire
-    } else {
-      cc.continue %arg : !quake.wire
-    }
-    quake.sink %w : !quake.wire
-    quake.sink %result : !quake.wire
-    return %condition : i1
-  }
-}
-
-// CHECK-LABEL: qlx.program @nested_adaptive
-// CHECK: cflow.if
-// CHECK: cflow.if

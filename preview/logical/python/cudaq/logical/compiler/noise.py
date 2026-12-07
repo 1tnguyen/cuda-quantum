@@ -7,7 +7,7 @@
 # ============================================================================ #
 """Standard circuit noise shared by circuit export and finite fault analysis."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 
 
@@ -23,16 +23,24 @@ class StandardDepolarizingNoise:
     """Circuit depolarization with physical reset and measurement flips.
 
     Channels attach only to physical operations. Additional noise layers use
-    explicit ``Depolarize1Placement`` values. Pauli channels retain categorical
-    alternatives; no independent-Pauli approximation is made.
+    explicit ``Depolarize1Placement`` values. The optional two-qubit rate
+    overrides the common after-Clifford rate for binary gates. Pauli channels
+    retain their categorical alternatives.
     """
 
     after_clifford_depolarization: float = 0.0
     before_measure_flip_probability: float = 0.0
     after_reset_flip_probability: float = 0.0
 
+    # An omitted two-qubit rate inherits the common after-Clifford rate.
+    after_two_qubit_depolarization: float | None = field(default=None,
+                                                         kw_only=True)
+
     def __post_init__(self):
         for name in self.__dataclass_fields__:
+            if name == "after_two_qubit_depolarization" and getattr(
+                    self, name) is None:
+                continue
             object.__setattr__(self, name,
                                _probability(getattr(self, name), name))
 
@@ -132,13 +140,16 @@ def _standard_noise_placement(projection, noise, depolarizations=()):
                 post.append(
                     _Channel("X_ERROR" if op.kind == "R" else "Z_ERROR",
                              op.carriers, noise.after_reset_flip_probability))
-        elif noise.after_clifford_depolarization:
+        else:
             width = 2 if op.kind in ("CX", "CZ", "SWAP") else 1
-            post.extend(
-                _Channel("DEPOLARIZE2" if width == 2 else "DEPOLARIZE1", op.
-                         carriers[i:i +
-                                  width], noise.after_clifford_depolarization)
-                for i in range(0, len(op.carriers), width))
+            rate = noise.after_clifford_depolarization
+            if width == 2 and noise.after_two_qubit_depolarization is not None:
+                rate = noise.after_two_qubit_depolarization
+            if rate:
+                post.extend(
+                    _Channel("DEPOLARIZE2" if width == 2 else "DEPOLARIZE1",
+                             op.carriers[i:i + width], rate)
+                    for i in range(0, len(op.carriers), width))
         if (op.kind == "CX" and
                 isinstance(noise, IndependentCXDepolarizingNoise) and
                 noise.probability):

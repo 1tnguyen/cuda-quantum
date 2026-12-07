@@ -118,14 +118,15 @@ def _execute_once(bitcode, config, qubits, shots, noisy, *, leakage_as_depol):
         program = folder / "artifacts/input.bc"
         program.parent.mkdir()
         program.write_bytes(bitcode)
-        # Colour-code shots read a corrected logical value from the device.
+        # Decoder-backed shots request an observable correction mask.
         # Other decoder-enabled kernels can make exclusively void calls.
         with llvm.parse_bitcode(bitcode) as module:
-            reads_logical = any(f.name == "get_logical_measurements_ui64"
-                                for f in module.functions)
-        if reads_logical and config is None:
-            raise ValueError("logical readout requires an uploaded decoder config")
-        expected_replies = shots if reads_logical else 0
+            reads_corrections = any(
+                f.name == "get_corrections_ui64" for f in module.functions)
+        if reads_corrections and config is None:
+            raise ValueError(
+                "correction retrieval requires an uploaded decoder config")
+        expected_replies = shots if reads_corrections else 0
         with decoder_host(folder, config, expected_replies) as host:
             executable = os.environ["CUDAQ_MOCK_SELENE"]
             launcher = [executable]

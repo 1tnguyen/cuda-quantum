@@ -71,8 +71,16 @@ Where the kernel returns a tuple, `cudaq.run` on the P3 Build returns a
 bit such as `not m`, a member read back with `t[0]`, a branch on a measurement,
 and a gate after a measurement.
 
+**Whole-shot postselection.** For an executable P3 graph with unconditional
+`cql.postselect` predicates, call
+`cudaq.run(physical_build.postselected_kernel(), shots_count=...)`.
+Each shot executes the full circuit and appends one acceptance bit after the
+original results. A caller with one data result can keep
+`[data for data, accepted in shots if accepted]`. A rejected attempt consumes
+a shot. This interface supports in-graph predicates.
+
 **Execution covers a subset of P3.** Forms such as resource and factory flows,
-in-graph postselection, bounded retry, code epoch changes, and patch-granularity
+selection sidecars, bounded retry, code epoch changes, and patch-granularity
 resources produce diagnostics instead of executable Quake. Support for compiling
 or estimating these forms does not imply execution support.
 

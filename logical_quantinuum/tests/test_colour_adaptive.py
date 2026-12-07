@@ -32,36 +32,6 @@ def successive_rounds() -> tuple[bool, bool, bool]:
     return a, b, mz(q[2])
 
 
-@cudaq.kernel
-def nested_round() -> tuple[bool, bool, bool]:
-    q = cudaq.qvector(3)
-    h(q[0])
-    h(q[1])
-    a = mz(q[0])
-    b = mz(q[1])
-    if a:
-        if b:
-            cudaq.idle(q[2])
-            x(q[2])
-    return a, b, mz(q[2])
-
-
-@cudaq.kernel
-def branch_readout() -> tuple[bool, bool, bool]:
-    q = cudaq.qvector(3)
-    h(q[0])
-    h(q[1])
-    a = mz(q[0])
-    if a:
-        b = mz(q[1])
-        if b:
-            cudaq.idle(q[2])
-            x(q[2])
-    else:
-        b = mx(q[1])
-    return a, b, mz(q[2])
-
-
 def test_conditional_cx_fault_and_extraction():
     cudaq.set_target("stim")
     setup = configure_decoder(conditional_round,
@@ -105,36 +75,17 @@ def test_conditional_cx_fault_and_extraction():
     assert np.array_equal(raw_target[~decision], target[~decision])
 
 
-def test_successive_and_nested_extraction():
+def test_successive_extraction():
     cudaq.set_target("stim")
-    for kernel, expected in ((successive_rounds, lambda a, b: b),
-                             (nested_round, lambda a, b: a and b)):
-        setup = configure_decoder(kernel,
-                                  architecture=ColourCode(3, 3),
-                                  noise_model=decoder_noise(.001))
-        cudaq.set_random_seed(24077)
-        with configured_decoder(setup.config):
-            results = cudaq.run(setup.kernel, shots_count=96)
-        assert len(results) == 96
-        assert len({(a, b) for a, b, _ in results}) == 4
-        assert all(bit == expected(a, b) for a, b, bit in results)
-
-
-def test_branch_local_decoded_measurement_controls_extraction():
-    cudaq.set_target("stim")
-    setup = configure_decoder(branch_readout,
+    setup = configure_decoder(successive_rounds,
                               architecture=ColourCode(3, 3),
                               noise_model=decoder_noise(.001))
-    # X verification on the skipped path can wait for the terminal session.
-    # In the other arm the Z result is needed before the nested decision.
-    assert setup.readout_plan[(False,)].session_ends == (1, 3)
-    assert setup.readout_plan[(True, True)].session_ends == (1, 2, 3)
+    cudaq.set_random_seed(24077)
     with configured_decoder(setup.config):
         results = cudaq.run(setup.kernel, shots_count=96)
     assert len(results) == 96
-    assert set(map(tuple, results)) == {(False, False, False),
-                                        (True, False, False),
-                                        (True, True, True)}
+    assert len({(a, b) for a, b, _ in results}) == 4
+    assert all(bit == b for _, b, bit in results)
 
 
 def test_prefix_correction_selects_the_physical_extraction_arm():

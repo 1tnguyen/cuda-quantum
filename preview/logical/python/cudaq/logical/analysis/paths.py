@@ -32,6 +32,27 @@ def _choose_arm(branch, taken):
     branch.erase()
 
 
+def path_operations(operations, history):
+    """Walk a selected path, reporting the chosen yield when each branch joins."""
+    decisions = iter(history)
+
+    def visit(body):
+        for op in body:
+            yield op, None
+            if op.name == "cflow.if" and "decoder_decision" not in op.attributes:
+                taken = next(decisions, None)
+                if type(taken) is not bool:
+                    raise ValueError(
+                        "expected a Boolean decision for each conditional")
+                arm = list(op.regions[0 if taken else 1].blocks[0].operations)
+                yield from visit(v.operation for v in arm[:-1])
+                yield op, arm[-1]
+
+    yield from visit(operations)
+    if list(decisions):
+        raise ValueError("branch history extends past the selected path")
+
+
 def selected_paths(encoded):
     """Yield each structural branch history and its verified, specialized P2 build.
 

@@ -7,7 +7,6 @@
 # ============================================================================ #
 """Surface-code memory from a CUDA-Q kernel with explicit idle rounds.
 
-This file contains all example glue; it imports no other example modules.
 Logical imports the Quake kernel and lowers it on the same device for both
 error-model construction and execution.
 CUDA-QX configures nv-qldpc from the model and corrects each shot in the kernel.
@@ -23,6 +22,11 @@ import cudaq.logical as cql
 import cudaq_edem as edem
 import cudaq_qec as qec
 from cudaq.logical.architectures import surface
+
+if __package__:
+    from .helios import HELIOS_DECODER_NOISE
+else:
+    from helios import HELIOS_DECODER_NOISE
 
 
 def memory_device(distance, *, decoder=None):
@@ -137,7 +141,7 @@ def parse_args(argv=None):
         "--p",
         type=float,
         default=0.001,
-        help="depolarization probability for the DEM and simulated shots")
+        help="per-operand CX depolarization for the local Stim DEM and shots")
     parser.add_argument(
         "--noiseless",
         action="store_true",
@@ -198,15 +202,12 @@ if __name__ == "__main__":
         for gadget in device.logical_to_qec[0].architecture.link_roots
     }
     contracts = tuple(available[symbol].contract for symbol in selected)
-    # Match the CUDA-QX shot noise below: each CX operand independently receives
-    # I with probability 1-p or X/Y/Z with probability p/3 each. There is no H,
-    # reset, or measurement noise. Joint two-qubit depolarization would describe
-    # a different channel, even with the same p.
+    if args.target == "quantinuum" and args.machine.startswith("Helios"):
+        noise = HELIOS_DECODER_NOISE
+    else:
+        noise = cql.compiler.IndependentCXDepolarizingNoise(probability=args.p)
     model = edem.project_DEM(
-        cql.analysis.derive_edem_chain(
-            contracts,
-            noise=cql.compiler.IndependentCXDepolarizingNoise(
-                probability=args.p)))
+        cql.analysis.derive_edem_chain(contracts, noise=noise))
 
     # CUDA-QX consumes an independent-error DEM plus measurement-to-detector
     # rows. Factorization preserves the noise law exactly; coalescing combines

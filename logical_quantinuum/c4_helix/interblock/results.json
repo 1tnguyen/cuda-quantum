@@ -1,0 +1,855 @@
+{
+  "flagged_preparation": {
+    "p": 0.001,
+    "shots": 128,
+    "seed": 260903194,
+    "idle_ratio": 0.017,
+    "noise_profile": "helios",
+    "crosstalk_ratio": 0.05,
+    "workers": 4,
+    "gamma": null,
+    "beam": 2048,
+    "flagged_preparation": true,
+    "homomorphic": {
+      "shots": 128,
+      "failures": 0,
+      "raw_failures": 65,
+      "retried": 4,
+      "still_flagged": 0,
+      "still_flagged_failures": 0,
+      "measurements": 479,
+      "detectors": 434,
+      "dem_errors": 9338,
+      "scheduled_slots": 454,
+      "two_qubit_gates": 1708,
+      "mid_readouts": 434,
+      "idle_carrier_slots": 31668,
+      "spectator_exposures": 33893,
+      "block_failure_interval95": [
+        0.0,
+        0.029136956273508416
+      ],
+      "per_entangling_layer": 0.0,
+      "per_layer_interval95": [
+        0.0,
+        0.004916187010505446
+      ]
+    },
+    "transversal": {
+      "shots": 128,
+      "failures": 1,
+      "raw_failures": 92,
+      "retried": 13,
+      "still_flagged": 1,
+      "still_flagged_failures": 1,
+      "measurements": 596,
+      "detectors": 556,
+      "dem_errors": 11956,
+      "scheduled_slots": 545,
+      "two_qubit_gates": 2136,
+      "mid_readouts": 556,
+      "idle_carrier_slots": 41849,
+      "spectator_exposures": 48097,
+      "block_failure_interval95": [
+        0.0013804318928742388,
+        0.04292625943886061
+      ],
+      "per_entangling_layer": 0.001306342234654423,
+      "per_layer_interval95": [
+        0.00023020442668297836,
+        0.007285801691068627
+      ]
+    },
+    "surface_flags": false
+  },
+  "appendix_flagged_preparation": {
+    "p": 0.0009,
+    "shots": 500,
+    "seed": 260903194,
+    "idle_ratio": 0.1,
+    "noise_profile": "appendix",
+    "crosstalk_ratio": 0.0,
+    "workers": 4,
+    "gamma": null,
+    "beam": 2048,
+    "flagged_preparation": true,
+    "homomorphic": {
+      "shots": 500,
+      "failures": 2,
+      "raw_failures": 182,
+      "retried": 9,
+      "still_flagged": 0,
+      "still_flagged_failures": 0,
+      "measurements": 479,
+      "detectors": 434,
+      "dem_errors": 9338,
+      "scheduled_slots": 140,
+      "two_qubit_gates": 1708,
+      "mid_readouts": 434,
+      "idle_carrier_slots": 6779,
+      "spectator_exposures": 33983,
+      "block_failure_interval95": [
+        0.0010976305226827931,
+        0.014465715215177033
+      ],
+      "per_entangling_layer": 0.0006677805015462557,
+      "per_layer_interval95": [
+        0.0001830221427761014,
+        0.002425614060070136
+      ]
+    },
+    "transversal": {
+      "shots": 500,
+      "failures": 3,
+      "raw_failures": 264,
+      "retried": 31,
+      "still_flagged": 4,
+      "still_flagged_failures": 3,
+      "measurements": 596,
+      "detectors": 556,
+      "dem_errors": 11956,
+      "scheduled_slots": 268,
+      "two_qubit_gates": 2136,
+      "mid_readouts": 556,
+      "idle_carrier_slots": 18499,
+      "spectator_exposures": 48454,
+      "block_failure_interval95": [
+        0.002042596271960236,
+        0.017490252104053375
+      ],
+      "per_entangling_layer": 0.0010025092058050245,
+      "per_layer_interval95": [
+        0.00034072281025998574,
+        0.0029365156063253517
+      ]
+    },
+    "surface_flags": false
+  },
+  "flagged_preparation_and_surface": {
+    "p": 0.001,
+    "shots": 128,
+    "seed": 260903194,
+    "idle_ratio": 0.017,
+    "noise_profile": "helios",
+    "crosstalk_ratio": 0.05,
+    "flagged_preparation": true,
+    "workers": 4,
+    "gamma": null,
+    "beam": 2048,
+    "surface_flags": true,
+    "homomorphic": {
+      "shots": 128,
+      "failures": 1,
+      "raw_failures": 81,
+      "retried": 7,
+      "still_flagged": 1,
+      "still_flagged_failures": 1,
+      "measurements": 583,
+      "detectors": 538,
+      "dem_errors": 9969,
+      "scheduled_slots": 525,
+      "two_qubit_gates": 1916,
+      "mid_readouts": 538,
+      "idle_carrier_slots": 40020,
+      "spectator_exposures": 44824,
+      "block_failure_interval95": [
+        0.0013804318928742388,
+        0.04292625943886061
+      ],
+      "per_entangling_layer": 0.001306342234654423,
+      "per_layer_interval95": [
+        0.00023020442668297836,
+        0.007285801691068627
+      ]
+    },
+    "transversal": {
+      "shots": 128,
+      "failures": 1,
+      "raw_failures": 92,
+      "retried": 13,
+      "still_flagged": 1,
+      "still_flagged_failures": 1,
+      "measurements": 596,
+      "detectors": 556,
+      "dem_errors": 11956,
+      "scheduled_slots": 545,
+      "two_qubit_gates": 2136,
+      "mid_readouts": 556,
+      "idle_carrier_slots": 41849,
+      "spectator_exposures": 48097,
+      "block_failure_interval95": [
+        0.0013804318928742388,
+        0.04292625943886061
+      ],
+      "per_entangling_layer": 0.001306342234654423,
+      "per_layer_interval95": [
+        0.00023020442668297836,
+        0.007285801691068627
+      ]
+    }
+  },
+  "appendix_flagged_preparation_and_surface": {
+    "p": 0.0009,
+    "shots": 500,
+    "seed": 260903194,
+    "idle_ratio": 0.1,
+    "noise_profile": "appendix",
+    "crosstalk_ratio": 0.0,
+    "flagged_preparation": true,
+    "workers": 3,
+    "gamma": null,
+    "beam": 2048,
+    "surface_flags": true,
+    "homomorphic": {
+      "shots": 500,
+      "failures": 0,
+      "raw_failures": 195,
+      "retried": 7,
+      "still_flagged": 0,
+      "still_flagged_failures": 0,
+      "measurements": 583,
+      "detectors": 538,
+      "dem_errors": 9969,
+      "scheduled_slots": 140,
+      "two_qubit_gates": 1916,
+      "mid_readouts": 538,
+      "idle_carrier_slots": 7231,
+      "spectator_exposures": 45849,
+      "block_failure_interval95": [
+        0.0,
+        0.007624340461552241
+      ],
+      "per_entangling_layer": 0.0,
+      "per_layer_interval95": [
+        0.0,
+        0.0012747791663478836
+      ]
+    },
+    "transversal": {
+      "shots": 500,
+      "failures": 3,
+      "raw_failures": 264,
+      "retried": 31,
+      "still_flagged": 4,
+      "still_flagged_failures": 3,
+      "measurements": 596,
+      "detectors": 556,
+      "dem_errors": 11956,
+      "scheduled_slots": 268,
+      "two_qubit_gates": 2136,
+      "mid_readouts": 556,
+      "idle_carrier_slots": 18499,
+      "spectator_exposures": 48454,
+      "block_failure_interval95": [
+        0.002042596271960236,
+        0.017490252104053375
+      ],
+      "per_entangling_layer": 0.0010025092058050245,
+      "per_layer_interval95": [
+        0.00034072281025998574,
+        0.0029365156063253517
+      ]
+    }
+  },
+  "appendix_gap": {
+    "p": 0.0009,
+    "shots": 32,
+    "seed": 260903194,
+    "idle_ratio": 0.1,
+    "noise_profile": "appendix",
+    "crosstalk_ratio": 0.0,
+    "workers": 2,
+    "gamma": 3.9,
+    "beam": 2048,
+    "homomorphic": {
+      "shots": 32,
+      "failures": 0,
+      "raw_failures": 16,
+      "detectors": 429,
+      "measurements": 474,
+      "dem_errors": 9293,
+      "gamma": 3.9,
+      "beam": 2048,
+      "accepted": 31,
+      "accepted_failures": 0,
+      "unresolved": 0,
+      "max_active_detectors": 84,
+      "scheduled_slots": 172,
+      "two_qubit_gates": 1688,
+      "mid_readouts": 429,
+      "idle_carrier_slots": 9677,
+      "spectator_exposures": 33659,
+      "block_failure_interval95": [
+        0.0,
+        0.1071791982550706
+      ],
+      "per_entangling_layer": 0.0,
+      "per_layer_interval95": [
+        0.0,
+        0.01871750845401632
+      ]
+    },
+    "transversal": {
+      "shots": 32,
+      "failures": 0,
+      "raw_failures": 15,
+      "detectors": 546,
+      "measurements": 586,
+      "dem_errors": 11866,
+      "gamma": 3.9,
+      "beam": 2048,
+      "accepted": 32,
+      "accepted_failures": 0,
+      "unresolved": 0,
+      "max_active_detectors": 92,
+      "scheduled_slots": 300,
+      "two_qubit_gates": 2096,
+      "mid_readouts": 546,
+      "idle_carrier_slots": 21735,
+      "spectator_exposures": 47654,
+      "block_failure_interval95": [
+        0.0,
+        0.1071791982550706
+      ],
+      "per_entangling_layer": 0.0,
+      "per_layer_interval95": [
+        0.0,
+        0.01871750845401632
+      ]
+    },
+    "flagged_preparation": false,
+    "surface_flags": false
+  },
+  "helios": {
+    "p": 0.001,
+    "shots": 600,
+    "seed": 260903194,
+    "idle_ratio": 0.017,
+    "noise_profile": "helios",
+    "crosstalk_ratio": 0.05,
+    "workers": 3,
+    "gamma": null,
+    "beam": 256,
+    "homomorphic": {
+      "shots": 600,
+      "failures": 4,
+      "raw_failures": 301,
+      "retried": 28,
+      "still_flagged": 3,
+      "measurements": 474,
+      "detectors": 429,
+      "dem_errors": 9293,
+      "scheduled_slots": 472,
+      "two_qubit_gates": 1688,
+      "mid_readouts": 429,
+      "idle_carrier_slots": 33671,
+      "spectator_exposures": 33863,
+      "block_failure_interval95": [
+        0.002595501251514864,
+        0.017014710415336507
+      ],
+      "per_entangling_layer": 0.001114210164850693,
+      "per_layer_interval95": [
+        0.000433052106617815,
+        0.0028561008552723255
+      ]
+    },
+    "transversal": {
+      "shots": 600,
+      "failures": 12,
+      "raw_failures": 413,
+      "retried": 81,
+      "still_flagged": 12,
+      "measurements": 586,
+      "detectors": 546,
+      "dem_errors": 11866,
+      "scheduled_slots": 554,
+      "two_qubit_gates": 2096,
+      "mid_readouts": 546,
+      "idle_carrier_slots": 44260,
+      "spectator_exposures": 48825,
+      "block_failure_interval95": [
+        0.011477178627043526,
+        0.03463005434610916
+      ],
+      "per_entangling_layer": 0.003361455501911359,
+      "per_layer_interval95": [
+        0.001922075403695378,
+        0.005856763190699499
+      ]
+    },
+    "flagged_preparation": false,
+    "surface_flags": false
+  },
+  "appendix_p001": {
+    "p": 0.001,
+    "shots": 250,
+    "seed": 260903194,
+    "idle_ratio": 0.1,
+    "noise_profile": "appendix",
+    "crosstalk_ratio": 0.0,
+    "workers": 2,
+    "gamma": null,
+    "beam": 256,
+    "homomorphic": {
+      "shots": 250,
+      "failures": 0,
+      "raw_failures": 90,
+      "retried": 6,
+      "still_flagged": 0,
+      "measurements": 474,
+      "detectors": 429,
+      "dem_errors": 9293,
+      "scheduled_slots": 172,
+      "two_qubit_gates": 1688,
+      "mid_readouts": 429,
+      "idle_carrier_slots": 9677,
+      "spectator_exposures": 33659,
+      "block_failure_interval95": [
+        0.0,
+        0.015133299495444574
+      ],
+      "per_entangling_layer": 0.0,
+      "per_layer_interval95": [
+        0.0,
+        0.0025382692006218344
+      ]
+    },
+    "transversal": {
+      "shots": 250,
+      "failures": 1,
+      "raw_failures": 123,
+      "retried": 18,
+      "still_flagged": 1,
+      "measurements": 586,
+      "detectors": 546,
+      "dem_errors": 11866,
+      "scheduled_slots": 300,
+      "two_qubit_gates": 2096,
+      "mid_readouts": 546,
+      "idle_carrier_slots": 21735,
+      "spectator_exposures": 47654,
+      "block_failure_interval95": [
+        0.0007064475340650972,
+        0.02230578556541592
+      ],
+      "per_entangling_layer": 0.0006677805015462557,
+      "per_layer_interval95": [
+        0.00011777592815553906,
+        0.0037526614364772337
+      ]
+    },
+    "flagged_preparation": false,
+    "surface_flags": false
+  },
+  "appendix_p0005": {
+    "p": 0.0005,
+    "shots": 250,
+    "seed": 260903194,
+    "idle_ratio": 0.1,
+    "noise_profile": "appendix",
+    "crosstalk_ratio": 0.0,
+    "workers": 2,
+    "gamma": null,
+    "beam": 256,
+    "homomorphic": {
+      "shots": 250,
+      "failures": 0,
+      "raw_failures": 58,
+      "retried": 1,
+      "still_flagged": 0,
+      "measurements": 474,
+      "detectors": 429,
+      "dem_errors": 9293,
+      "scheduled_slots": 172,
+      "two_qubit_gates": 1688,
+      "mid_readouts": 429,
+      "idle_carrier_slots": 9677,
+      "spectator_exposures": 33659,
+      "block_failure_interval95": [
+        0.0,
+        0.015133299495444574
+      ],
+      "per_entangling_layer": 0.0,
+      "per_layer_interval95": [
+        0.0,
+        0.0025382692006218344
+      ]
+    },
+    "transversal": {
+      "shots": 250,
+      "failures": 0,
+      "raw_failures": 75,
+      "retried": 1,
+      "still_flagged": 1,
+      "measurements": 586,
+      "detectors": 546,
+      "dem_errors": 11866,
+      "scheduled_slots": 300,
+      "two_qubit_gates": 2096,
+      "mid_readouts": 546,
+      "idle_carrier_slots": 21735,
+      "spectator_exposures": 47654,
+      "block_failure_interval95": [
+        0.0,
+        0.015133299495444574
+      ],
+      "per_entangling_layer": 0.0,
+      "per_layer_interval95": [
+        0.0,
+        0.0025382692006218344
+      ]
+    },
+    "flagged_preparation": false,
+    "surface_flags": false
+  },
+  "appendix_p0009": {
+    "p": 0.0009,
+    "shots": 1000,
+    "seed": 260903194,
+    "idle_ratio": 0.1,
+    "noise_profile": "appendix",
+    "crosstalk_ratio": 0.0,
+    "workers": 2,
+    "gamma": null,
+    "beam": 256,
+    "homomorphic": {
+      "shots": 1000,
+      "failures": 3,
+      "raw_failures": 352,
+      "retried": 16,
+      "still_flagged": 1,
+      "measurements": 474,
+      "detectors": 429,
+      "dem_errors": 9293,
+      "scheduled_slots": 172,
+      "two_qubit_gates": 1688,
+      "mid_readouts": 429,
+      "idle_carrier_slots": 9677,
+      "spectator_exposures": 33659,
+      "block_failure_interval95": [
+        0.0010207838811386186,
+        0.008783014053503173
+      ],
+      "per_entangling_layer": 0.0005006261482738417,
+      "per_layer_interval95": [
+        0.00017020305312132056,
+        0.0014692216462410812
+      ]
+    },
+    "transversal": {
+      "shots": 1000,
+      "failures": 2,
+      "raw_failures": 502,
+      "retried": 68,
+      "still_flagged": 3,
+      "measurements": 586,
+      "detectors": 546,
+      "dem_errors": 11866,
+      "scheduled_slots": 300,
+      "two_qubit_gates": 2096,
+      "mid_readouts": 546,
+      "idle_carrier_slots": 21735,
+      "spectator_exposures": 47654,
+      "block_failure_interval95": [
+        0.0005486435881207279,
+        0.007262807863492177
+      ],
+      "per_entangling_layer": 0.0003336114510990029,
+      "per_layer_interval95": [
+        9.146150848882151e-05,
+        0.001214147401325416
+      ]
+    },
+    "flagged_preparation": false,
+    "surface_flags": false
+  },
+  "helios_frontier": {
+    "p": 0.001,
+    "shots": 600,
+    "seed": 260903194,
+    "idle_ratio": 0.017,
+    "noise_profile": "helios",
+    "crosstalk_ratio": 0.05,
+    "flagged_preparation": false,
+    "workers": 3,
+    "gamma": 0.0,
+    "beam": 2048,
+    "surface_flags": false,
+    "homomorphic": {
+      "shots": 600,
+      "failures": 0,
+      "raw_failures": 301,
+      "detectors": 429,
+      "measurements": 474,
+      "dem_errors": 9293,
+      "gamma": 0.0,
+      "beam": 2048,
+      "accepted": 600,
+      "accepted_failures": 0,
+      "unresolved": 0,
+      "max_active_detectors": 84,
+      "scheduled_slots": 472,
+      "two_qubit_gates": 1688,
+      "mid_readouts": 429,
+      "idle_carrier_slots": 33671,
+      "spectator_exposures": 33863,
+      "block_failure_interval95": [
+        0.0,
+        0.006361701013700711
+      ],
+      "per_entangling_layer": 0.0,
+      "per_layer_interval95": [
+        0.0,
+        0.001063104980933427
+      ]
+    },
+    "transversal": {
+      "shots": 600,
+      "failures": 2,
+      "raw_failures": 413,
+      "detectors": 546,
+      "measurements": 586,
+      "dem_errors": 11866,
+      "gamma": 0.0,
+      "beam": 2048,
+      "accepted": 600,
+      "accepted_failures": 2,
+      "unresolved": 0,
+      "max_active_detectors": 92,
+      "scheduled_slots": 554,
+      "two_qubit_gates": 2096,
+      "mid_readouts": 546,
+      "idle_carrier_slots": 44260,
+      "spectator_exposures": 48825,
+      "block_failure_interval95": [
+        0.0009145966868046468,
+        0.012071359653471394
+      ],
+      "per_entangling_layer": 0.0005563287360023095,
+      "per_layer_interval95": [
+        0.0001524909030043986,
+        0.002022087855606536
+      ]
+    }
+  },
+  "appendix_frontier": {
+    "p": 0.0009,
+    "shots": 1000,
+    "seed": 260903194,
+    "idle_ratio": 0.1,
+    "noise_profile": "appendix",
+    "crosstalk_ratio": 0.0,
+    "flagged_preparation": false,
+    "workers": 3,
+    "gamma": 0.0,
+    "beam": 2048,
+    "surface_flags": false,
+    "homomorphic": {
+      "shots": 1000,
+      "failures": 0,
+      "raw_failures": 352,
+      "detectors": 429,
+      "measurements": 474,
+      "dem_errors": 9293,
+      "gamma": 0.0,
+      "beam": 2048,
+      "accepted": 1000,
+      "accepted_failures": 0,
+      "unresolved": 0,
+      "max_active_detectors": 84,
+      "scheduled_slots": 172,
+      "two_qubit_gates": 1688,
+      "mid_readouts": 429,
+      "idle_carrier_slots": 9677,
+      "spectator_exposures": 33659,
+      "block_failure_interval95": [
+        0.0,
+        0.003826758485555124
+      ],
+      "per_entangling_layer": 0.0,
+      "per_layer_interval95": [
+        0.0,
+        0.000638812415640011
+      ]
+    },
+    "transversal": {
+      "shots": 1000,
+      "failures": 3,
+      "raw_failures": 502,
+      "detectors": 546,
+      "measurements": 586,
+      "dem_errors": 11866,
+      "gamma": 0.0,
+      "beam": 2048,
+      "accepted": 1000,
+      "accepted_failures": 3,
+      "unresolved": 0,
+      "max_active_detectors": 92,
+      "scheduled_slots": 300,
+      "two_qubit_gates": 2096,
+      "mid_readouts": 546,
+      "idle_carrier_slots": 21735,
+      "spectator_exposures": 47654,
+      "block_failure_interval95": [
+        0.0010207838811386186,
+        0.008783014053503173
+      ],
+      "per_entangling_layer": 0.0005006261482738417,
+      "per_layer_interval95": [
+        0.00017020305312132056,
+        0.0014692216462410812
+      ]
+    }
+  },
+  "appendix_protected_frontier": {
+    "p": 0.0009,
+    "shots": 500,
+    "seed": 260903194,
+    "idle_ratio": 0.1,
+    "noise_profile": "appendix",
+    "crosstalk_ratio": 0.0,
+    "flagged_preparation": true,
+    "workers": 2,
+    "gamma": 0.0,
+    "beam": 2048,
+    "surface_flags": true,
+    "homomorphic": {
+      "shots": 500,
+      "failures": 0,
+      "raw_failures": 195,
+      "detectors": 538,
+      "measurements": 583,
+      "dem_errors": 9969,
+      "gamma": 0.0,
+      "beam": 2048,
+      "accepted": 500,
+      "accepted_failures": 0,
+      "unresolved": 0,
+      "max_active_detectors": 84,
+      "scheduled_slots": 140,
+      "two_qubit_gates": 1916,
+      "mid_readouts": 538,
+      "idle_carrier_slots": 7231,
+      "spectator_exposures": 45849,
+      "block_failure_interval95": [
+        0.0,
+        0.007624340461552241
+      ],
+      "per_entangling_layer": 0.0,
+      "per_layer_interval95": [
+        0.0,
+        0.0012747791663478836
+      ]
+    },
+    "transversal": {
+      "shots": 500,
+      "failures": 2,
+      "raw_failures": 264,
+      "detectors": 556,
+      "measurements": 596,
+      "dem_errors": 11956,
+      "gamma": 0.0,
+      "beam": 2048,
+      "accepted": 500,
+      "accepted_failures": 2,
+      "unresolved": 0,
+      "max_active_detectors": 92,
+      "scheduled_slots": 268,
+      "two_qubit_gates": 2136,
+      "mid_readouts": 556,
+      "idle_carrier_slots": 18499,
+      "spectator_exposures": 48454,
+      "block_failure_interval95": [
+        0.0010976305226827931,
+        0.014465715215177033
+      ],
+      "per_entangling_layer": 0.0006677805015462557,
+      "per_layer_interval95": [
+        0.0001830221427761014,
+        0.002425614060070136
+      ]
+    }
+  },
+  "two_column_audit": {
+    "helios": {
+      "homomorphic.dem": {
+        "ambiguity": {
+          "first": [
+            1637,
+            1825
+          ],
+          "second": [
+            1641,
+            1903
+          ],
+          "logical_xor": 6
+        },
+        "block_failure_lower_bound": 4.966287525309747e-07
+      },
+      "transversal.dem": {
+        "ambiguity": {
+          "first": [
+            542,
+            543
+          ],
+          "second": [
+            2336,
+            2520
+          ],
+          "logical_xor": 12
+        },
+        "block_failure_lower_bound": 1.822063706046472e-07
+      }
+    },
+    "flagged_preparation": {
+      "homomorphic.dem": {
+        "ambiguity": {
+          "first": [
+            34,
+            939
+          ],
+          "second": [
+            33,
+            941
+          ],
+          "logical_xor": 2
+        },
+        "block_failure_lower_bound": 6.938898754430211e-08
+      },
+      "transversal.dem": {
+        "ambiguity": null
+      }
+    },
+    "flagged_preparation_and_surface": {
+      "homomorphic.dem": {
+        "ambiguity": null
+      },
+      "transversal.dem": {
+        "ambiguity": null
+      }
+    }
+  },
+  "flagged_schedule_fault_order": {
+    "helios": {
+      "homomorphic": {
+        "mean_active_columns": 4.414585543599662,
+        "probability_at_least_three": 0.8168691400492065
+      },
+      "transversal": {
+        "mean_active_columns": 4.7202197480835295,
+        "probability_at_least_three": 0.8499708399496757
+      }
+    },
+    "appendix": {
+      "homomorphic": {
+        "mean_active_columns": 3.2728676352342885,
+        "probability_at_least_three": 0.6353017004362642
+      },
+      "transversal": {
+        "mean_active_columns": 4.4127052711137305,
+        "probability_at_least_three": 0.816729383406839
+      }
+    }
+  }
+}

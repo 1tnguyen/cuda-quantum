@@ -6,7 +6,7 @@
 # the terms of the Apache License 2.0 which accompanies this distribution.     #
 # ============================================================================ #
 """Lower CUDA-Q kernels and derive CUDA-QX decoder configurations for the colour code."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 
 import cudaq
@@ -16,9 +16,10 @@ from cudaq.logical.analysis.paths import selected_paths
 from cudaq.logical.analysis.readout import PathDependentReadout
 
 from ..gadget_network import decoder_configuration, merge_decoder_configurations
+from ..helios import HELIOS_DECODER_NOISE
 from .device import (DECODER_GET, DECODER_RESET, DECODER_SUBMIT, ENTANGLER_P,
                      RELAY_BP, colour_device)
-from .frames import lower_extraction_frames
+from .frames import extraction_noise_sites, lower_extraction_frames
 
 
 @dataclass(frozen=True)
@@ -41,9 +42,40 @@ class DecoderSetup:
 
 
 def decoder_noise(p):
-    """Use independent CX noise for the DEM, retaining a prior for ideal shots."""
+    """Match the local CX sample or use a circuit-level Pauli prior on Quantinuum."""
+    if cudaq.get_target().name == "quantinuum":
+        return HELIOS_DECODER_NOISE
     return cql.compiler.IndependentCXDepolarizingNoise(
         probability=p or ENTANGLER_P)
+
+
+def _gadget_edem(gadget, distance, noise):
+    if gadget.implements != cql.std.idle or noise is None:
+        return cql.analysis.edem_from_gadget(gadget, noise=noise)
+    projection = cql.compiler.project_clifford(cql.compile(gadget.contract))
+    software, feedback = extraction_noise_sites(projection, distance)
+    # The coherent gadget has already applied the ideal feedback before M.
+    # A wrong classical record flips both that bit and its software X updates.
+    faults = cql.analysis.standard_depolarizing_faults(
+        projection,
+        replace(noise, before_measure_flip_probability=0.),
+        software_sites=software)
+    if noise.before_measure_flip_probability:
+        flips = []
+        for record in projection.interface.measurements:
+            insertions = ()
+            if record.index in feedback:
+                site, targets = feedback[record.index]
+                insertions = (cql.analysis.PauliInsertion(
+                    site, tuple((q, "x") for q in targets)),)
+            flips.append(
+                cql.analysis.ElementaryFault(
+                    f"readout{record.index}",
+                    noise.before_measure_flip_probability, insertions,
+                    (record.record,)))
+        faults = cql.analysis.FaultSet((*faults.faults, *flips),
+                                       faults.exclusive_groups)
+    return cql.analysis.edem_from_gadget(gadget, faults=faults)
 
 
 @dataclass(frozen=True)
@@ -71,9 +103,7 @@ def configure_decoder(kernel, *arguments, architecture, noise_model):
                           device=device,
                           pipeline=cql.compiler.pipelines.qec())
     try:
-        layers, plan = cql.analysis.selected_readout_plan(encoded,
-                                                          gadgets,
-                                                          noise=noise_model)
+        layers, plan = cql.analysis.selected_readout_plan(encoded, gadgets)
     except PathDependentReadout:
         return _configure_paths(encoded, architecture, noise_model)
     return _configure_layers(encoded, architecture, noise_model, layers, plan,
@@ -85,9 +115,9 @@ def _configure_paths(encoded, architecture, noise):
     _, gadgets = architecture.device_and_gadgets
     histories, setups, models = [], [], {}
     for history, flat in selected_paths(encoded):
-        layers, plan = cql.analysis.selected_readout_plan(flat,
+        layers, plan = cql.analysis.selected_readout_plan(encoded,
                                                           gadgets,
-                                                          noise=noise)
+                                                          history=history)
         histories.append(history)
         setups.append(
             _configure_layers(flat,
@@ -123,8 +153,8 @@ def _configure_layers(encoded,
         dict.fromkeys(g for layer in layers for g in layer if g is not None))
     for gadget in used:
         if gadget not in models:
-            models[gadget] = cql.analysis.edem_from_gadget(gadget,
-                                                           noise=noise_model)
+            models[gadget] = _gadget_edem(gadget, architecture.distance,
+                                          noise_model)
     composed = cql.analysis.compose_gadget_layers(layers, models)
     config = decoder_configuration(layers,
                                    used,

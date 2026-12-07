@@ -64,12 +64,11 @@ def test_parallel_gates_share_a_boundary_and_spectators_extract():
 
 
 def test_patchwork_executes_the_same_seams_and_records_as_the_model():
-    decoder = cql.qec.DecoderSpec(
-        'test_decoder',
-        reset='reset_decoder_ui64',
-        submit='enqueue_syndromes_mapped_ui64',
-        logical_readout='get_logical_measurements_ui64',
-        num_observables=3)
+    decoder = cql.qec.DecoderSpec('test_decoder',
+                                  reset='reset_decoder_ui64',
+                                  submit='enqueue_syndromes_ui64',
+                                  correction='get_corrections_ui64',
+                                  num_observables=3)
     memory = surface.interleaved_nz_definitions(3, decoder=decoder)
     seams = tuple(
         zz_surgery(memory.code, 3, bottom=bottom, decoder=decoder)

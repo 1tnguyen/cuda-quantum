@@ -19,9 +19,9 @@ map to its successor on that patch. Contracting those wires gives Fig. 6(d),
 a map from M1,...,M8 to D1,...,D8. The transversal CX mixes the incoming
 virtual syndromes without measuring either patch.
 
-Each MZ contributes one logical observable. CUDA-QX returns corrected
-observable 0 for the control MZ and 1 for the target MZ after their records
-arrive. Their XOR is the deterministic Bell parity (Sec. 2.6, Eqs. 17-18).
+Each MZ contributes one logical observable. CUDA-QX returns both correction
+bits in one word. The kernel applies bit 0 to the control parity and bit 1
+to the target parity. Their XOR is the deterministic Bell parity (Sec. 2.6, Eqs. 17-18).
 The simulated noise is independent depolarization on each CX operand.
 """
 
@@ -46,12 +46,11 @@ def bell() -> tuple[bool, bool]:
 
 
 def main(args):
-    decoder = cql.qec.DecoderSpec(
-        'bell_decoder',
-        reset='reset_decoder_ui64',
-        submit='enqueue_syndromes_mapped_ui64',
-        logical_readout='get_logical_measurements_ui64',
-        num_observables=2)
+    decoder = cql.qec.DecoderSpec('bell_decoder',
+                                  reset='reset_decoder_ui64',
+                                  submit='enqueue_syndromes_ui64',
+                                  correction='get_corrections_ui64',
+                                  num_observables=2)
     memory = surface.interleaved_nz_definitions(args.distance, decoder=decoder)
     results = run_decoded(bell, (), memory, args.p, args.shots)
     # Each MZ returns its own corrected bit. Unequal bits fail the Bell ZZ check.

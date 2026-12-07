@@ -199,8 +199,8 @@ def test_import_measurement_parity_keeps_operands_and_tuple_order():
 
     imported = cql.compiler.import_quake(
         cudaq.compile(kernel, target=cql.targets.estimator))
-    ops = list(imported.definitions[imported.root.symbol].op.regions[0]
-               .blocks[0].operations)
+    ops = list(imported.definitions[
+        imported.root.symbol].op.regions[0].blocks[0].operations)
     parity, = (op for op in ops if op.operation.name == "qlx.xor")
     assert list(ops[-1].operands) == [parity.operands[1], parity.result]
     assert parity.operands[0] != parity.operands[1]
@@ -642,17 +642,10 @@ def test_quake_import_rejects_unsupported_gate():
         cql.compiler.import_quake(UNSUPPORTED_PHASED_RX)
 
 
-def test_quake_import_preserves_nested_adaptive_control():
-    build = cql.compiler.import_quake(NESTED_ADAPTIVE_CONTROL)
-    assert str(build.definitions[build.root.symbol].op).count("cflow.if") == 2
-
-
-def test_conditional_readout_requires_matching_live_wires_at_join():
-    source = NESTED_ADAPTIVE_CONTROL.replace(
-        "%x = quake.x %b : (!quake.wire) -> !quake.wire",
-        "%m2, %x = quake.mz %b : (!quake.wire) -> (!quake.measure, !quake.wire)")
-    with pytest.raises(RuntimeError, match="branches must agree on live wires"):
-        cql.compiler.import_quake(source)
+def test_quake_import_rejects_nested_adaptive_control():
+    with pytest.raises(RuntimeError,
+                       match="flatten or outline the nested region"):
+        cql.compiler.import_quake(NESTED_ADAPTIVE_CONTROL)
 
 
 def test_quake_import_rejects_reference_semantics():

@@ -47,14 +47,14 @@ def test_real_gate_and_continuation(mask, accepted, inverted):
     # faults cancel both checks and leave the wrong accepted state.
     build = factory.lower(phase_probe, fault_mask=mask)
     kernel = build.postselected_kernel()
-    # Each getter must read an already committed bit, even for checks measured
-    # before injection. There is no decoder read on a feed-forward edge.
+    # One correction mask covers all five observables after the final packet.
     qir = cudaq.translate(kernel, format="qir-adaptive")
     assert qir.count("call void @__quantum__qis__t__body") == 15
     assert qir.count("call void @reset_decoder_ui64") == 1
-    assert qir.count("call i64 @get_logical_measurements_ui64") == 5
-    assert qir.rindex("call void @enqueue_syndromes_mapped_ui64") < qir.index(
-        "call i64 @get_logical_measurements_ui64")
+    assert qir.count("call i64 @get_corrections_ui64") == 1
+    assert "@get_corrections_ui64(i64 0, i64 5, i64 0)" in qir
+    assert qir.rindex("call void @enqueue_syndromes_ui64") < qir.index(
+        "call i64 @get_corrections_ui64")
     try:
         data, flags = factory.run_runtime(phase_probe, 80, 19,
                                           fault_mask=mask).T

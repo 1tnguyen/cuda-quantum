@@ -177,7 +177,6 @@ namespace {
 struct DecoderBinding {
   int64_t session = 0;
   StringAttr reset, submit, getter;
-  bool logicalReadout;
   uint64_t numObservables = 1;
   bool operator==(const DecoderBinding &) const = default;
 };
@@ -231,6 +230,7 @@ private:
   LogicalResult lowerReturn(qlx::phys::ReturnOp op);
   LogicalResult collectDecoders();
   LogicalResult collectReadoutPlan();
+  LogicalResult resolveTerminalReadouts();
   unsigned sessionForReadout(size_t index) const;
   Value decoderCall(Location loc, StringRef name, ValueRange args,
                     bool returns = false);
@@ -281,10 +281,13 @@ private:
   // Optional partition of one logical-readout stream at classical first uses.
   SmallVector<int64_t> sessionEnds;
   SmallVector<SmallVector<unsigned>> frameInputs;
-  SmallVector<Operation *> finalSubmissions;
+  struct TerminalReadout {
+    arith::ConstantIntOp placeholder;
+    Value rawParity;
+  };
   // Each terminal gadget owns one observable in the configured record map.
   // Resolve its SSA value at first use, after intervening submissions.
-  DenseMap<StringAttr, SmallVector<arith::ConstantIntOp>> terminalReadouts;
+  DenseMap<StringAttr, SmallVector<TerminalReadout>> terminalReadouts;
 };
 
 } // namespace
@@ -318,14 +321,10 @@ LogicalResult GraphLowering::collectDecoders() {
     auto submit = op->getAttrOfType<FlatSymbolRefAttr>("decoder_submit");
     auto correction =
         op->getAttrOfType<FlatSymbolRefAttr>("decoder_correction");
-    auto readout =
-        op->getAttrOfType<FlatSymbolRefAttr>("decoder_logical_readout");
     if (!session || !session.getType().isSignlessInteger(64) ||
-        session.getInt() < 0 || !reset || !submit ||
-        static_cast<bool>(correction) == static_cast<bool>(readout))
-      return reject(
-          "decoder requires a nonnegative i64 session and reset, "
-          "submit, and exactly one correction or logical readout callback");
+        session.getInt() < 0 || !reset || !submit || !correction)
+      return reject("decoder requires a nonnegative i64 session and reset, "
+                    "submit, and correction callbacks");
     if (op->hasAttr("decoder_window") || op->hasAttr("decoder_overlap") ||
         op->hasAttr("decoder_erasure_semantics"))
       return reject("packed-record decoder lowering supports only whole-shot "
@@ -338,12 +337,8 @@ LogicalResult GraphLowering::collectDecoders() {
         return reject("decoder_num_observables must be a positive i64");
       count = integer.getInt();
     }
-    if (count != 1 && !readout)
-      return reject("multiple observables require decoder_logical_readout");
-    DecoderBinding binding{
-        session.getInt(),           reset.getAttr(),
-        submit.getAttr(),           (readout ? readout : correction).getAttr(),
-        static_cast<bool>(readout), count};
+    DecoderBinding binding{session.getInt(), reset.getAttr(), submit.getAttr(),
+                           correction.getAttr(), count};
     auto symbol = op->getAttrOfType<FlatSymbolRefAttr>("decoder").getAttr();
     for (const auto &[other, value] : decoders)
       if ((other == symbol && value != binding) ||
@@ -353,11 +348,8 @@ LogicalResult GraphLowering::collectDecoders() {
         return reject("decoder symbols require consistent, distinct runtime "
                       "bindings");
     decoders[symbol] = binding;
-    // The mapped submit has one extra argument, as does the indexed getter.
     const std::pair<StringAttr, unsigned> signatures[] = {
-        {binding.reset, 0},
-        {binding.submit, readout ? 3u : 1u},
-        {binding.getter, readout ? 4u : 2u}};
+        {binding.reset, 0}, {binding.submit, 1u}, {binding.getter, 2u}};
     for (auto [callback, abi] : signatures) {
       if (callback.getValue().empty())
         return reject("decoder callback symbols must be nonempty");
@@ -394,7 +386,7 @@ LogicalResult GraphLowering::collectReadoutPlan() {
     return graph.emitOpError(
         "readout plan requires one packed decoder and nonempty sessions");
   DecoderBinding &binding = decoders.begin()->second;
-  if (!binding.logicalReadout || binding.session != 0 || frames.empty() ||
+  if (binding.session != 0 || frames.empty() ||
       frames.size() > binding.numObservables)
     return graph.emitOpError("readout plan requires logical-readout session "
                              "zero and one frame per observable");
@@ -402,14 +394,14 @@ LogicalResult GraphLowering::collectReadoutPlan() {
   binding.numObservables = frames.size();
   int64_t previous = 0;
   for (int64_t end : ends.asArrayRef()) {
-    if (end <= previous || static_cast<uint64_t>(end) > binding.numObservables)
+    if (end <= previous || end - previous > 64 ||
+        static_cast<uint64_t>(end) > binding.numObservables)
       return graph.emitOpError("invalid readout session boundary");
     sessionEnds.push_back(end);
     previous = end;
   }
   if (static_cast<uint64_t>(previous) != binding.numObservables)
     return graph.emitOpError("readout plan does not cover all observables");
-  finalSubmissions.resize(sessionEnds.size());
   for (auto [index, attr] : llvm::enumerate(frames)) {
     auto inputs = dyn_cast<DenseI64ArrayAttr>(attr);
     auto session = sessionForReadout(index);
@@ -456,7 +448,11 @@ LogicalResult GraphLowering::lowerDecoder(Operation *op, ValueRange records,
       !isa<func::FuncOp>(builder.getInsertionBlock()->getParentOp()))
     return op->emitOpError(
         "readout plan requires unconditional record submissions");
-  if (binding.logicalReadout) {
+  const bool grouped = binding.numObservables > 1 || !sessionEnds.empty();
+  if (grouped) {
+    if (sessionEnds.empty() && binding.numObservables > 64)
+      return op->emitOpError(
+          "a decoder session returns at most 64 corrections");
     if (terminalReadouts[symbol].size() == binding.numObservables)
       return op->emitOpError("submits after the final decoder observable");
     if (terminal &&
@@ -479,44 +475,34 @@ LogicalResult GraphLowering::lowerDecoder(Operation *op, ValueRange records,
       packed = arith::OrIOp::create(builder, loc, packed, word);
     }
     SmallVector<Value> args{decoder, constant(batch.size()), packed, zero};
-    if (binding.logicalReadout) {
-      bool last = terminal && offset + batch.size() == records.size() &&
-                  terminalReadouts[symbol].size() + 1 == binding.numObservables;
-      args.push_back(constant(last));
-    }
     if (sessionEnds.empty()) {
       decoderCall(loc, binding.submit.getValue(), args);
     } else {
       size_t readout = terminalReadouts[symbol].size();
       for (size_t id = sessionForReadout(readout); id < sessionEnds.size();
            ++id) {
-        bool final = terminal && offset + batch.size() == records.size() &&
-                     readout + 1 == static_cast<size_t>(sessionEnds[id]);
         args.front() = constant(id);
-        args.back() = constant(final);
         decoderCall(loc, binding.submit.getValue(), args);
-        if (final)
-          finalSubmissions[id] = &*std::prev(builder.getInsertionPoint());
       }
     }
   }
   if (terminal) {
     auto decode = cast<qlx::phys::DecodeBitOp>(op);
-    if (binding.logicalReadout) {
-      if (records.empty())
-        return op->emitOpError(
-            "a logical readout requires measurement records");
-      auto value =
-          arith::ConstantIntOp::create(builder, loc, decode.getInvert(), 1);
-      terminalReadouts[symbol].push_back(value);
-      mapValue(decode.getResult(), value);
-      return success();
-    }
-    Value parity =
-        arith::ConstantIntOp::create(builder, loc, decode.getInvert(), 1);
+    Value parity = arith::ConstantIntOp::create(builder, loc, 0, 1);
     for (int64_t index : decode.getParityIndicesAttr().asArrayRef())
       parity = arith::XOrIOp::create(builder, loc, parity,
                                      toBoolean(records[index]));
+    auto invert =
+        arith::ConstantIntOp::create(builder, loc, decode.getInvert(), 1);
+    if (grouped) {
+      if (records.empty())
+        return op->emitOpError("decoded readout requires measurement records");
+      terminalReadouts[symbol].push_back({invert, parity});
+      mapValue(decode.getResult(), invert);
+      return success();
+    }
+    if (decode.getInvert())
+      parity = arith::XOrIOp::create(builder, loc, parity, invert);
     Value correction =
         decoderCall(loc, binding.getter.getValue(),
                     ValueRange{decoder, constant(1), zero}, true);
@@ -632,71 +618,84 @@ FailureOr<func::FuncOp> GraphLowering::lower() {
   // Step 6: Translate each op in program order. On failure, the diagnostic is
   // already on the P3 op, and the half-built entry point is discarded.
   Block &source = graph.getBody().front();
-  if (failed(lowerOps(source)) || failed(lowerOp(source.getTerminator()))) {
+  if (failed(lowerOps(source)) || failed(lowerOp(source.getTerminator())) ||
+      failed(resolveTerminalReadouts())) {
     entry.erase();
     return failure();
   }
+  return entry;
+}
+
+LogicalResult GraphLowering::resolveTerminalReadouts() {
   for (const auto &[symbol, binding] : decoders) {
-    if (!binding.logicalReadout)
+    if (binding.numObservables == 1 && sessionEnds.empty())
       continue;
     auto &readouts = terminalReadouts[symbol];
     if (readouts.size() != binding.numObservables) {
-      entry.erase();
       return graph.emitOpError("terminal readout count differs from "
                                "decoder_num_observables for ")
              << symbol;
     }
-    // Resolve consumers first so a reconstructed parity may reference the
-    // earlier committed bits, including those otherwise unused at return.
-    for (size_t remaining = readouts.size(); remaining; --remaining) {
-      size_t index =
-          frameInputs.empty() ? readouts.size() - remaining : remaining - 1;
-      auto readout = readouts[index];
-      // Lower the getter at the first consumer, including a use inside a
-      // nested block. Sibling MZs can then submit before the return reads
-      // either bit. The decoder owns the raw parity and applies its correction.
-      Operation *first = nullptr;
-      for (Operation *user : readout->getUsers()) {
-        auto *use = readout->getBlock()->findAncestorOpInBlock(*user);
-        if (!first || use->isBeforeInBlock(first))
-          first = use;
-      }
-      if (first) {
-        builder.setInsertionPoint(first);
-        Location loc = readout.getLoc();
-        auto word = [&](int64_t v) -> Value {
-          return arith::ConstantIntOp::create(builder, loc, v, 64);
-        };
-        int64_t id = binding.session;
-        size_t slot = index;
-        if (!sessionEnds.empty()) {
-          id = sessionForReadout(index);
-          slot -= id ? sessionEnds[id - 1] : 0;
-          if (!finalSubmissions[id] ||
-              !finalSubmissions[id]->isBeforeInBlock(first)) {
-            entry.erase();
-            return graph.emitOpError(
-                "logical bit consumed before final session submission");
-          }
+    // Each session decodes the fault flips for its observables in order.
+    // Fetch the packed mask once for the entire group after its final record.
+    SmallVector<Value> corrected;
+    for (size_t begin = 0; begin < readouts.size();) {
+      size_t session = sessionForReadout(begin);
+      size_t end = sessionEnds.empty() ? readouts.size() : sessionEnds[session];
+      auto last = readouts[end - 1].placeholder;
+      Operation *firstUse = nullptr;
+      for (size_t i = begin; i < end; ++i)
+        for (Operation *user : readouts[i].placeholder->getUsers()) {
+          auto *use = last->getBlock()->findAncestorOpInBlock(*user);
+          if (!firstUse || use->isBeforeInBlock(firstUse))
+            firstUse = use;
         }
-        Value logical = decoderCall(
-            loc, binding.getter.getValue(),
-            ValueRange{word(id), word(slot), word(1), word(0)}, true);
-        Value bit =
-            arith::TruncIOp::create(builder, loc, builder.getI1Type(), logical);
-        if (readout.value())
+      if (firstUse && !last->isBeforeInBlock(firstUse)) {
+        return graph.emitOpError(
+            "logical bit consumed before final session submission");
+      }
+      // A later session may depend on a frame even when the original program
+      // did not otherwise consume that logical bit.
+      builder.setInsertionPointAfter(last);
+      if (firstUse && session + 1 >= sessionEnds.size())
+        builder.setInsertionPoint(firstUse);
+      Location loc = last.getLoc();
+      auto word = [&](int64_t n) -> Value {
+        return arith::ConstantIntOp::create(builder, loc, n, 64);
+      };
+      Value flips = decoderCall(
+          loc, binding.getter.getValue(),
+          ValueRange{word(sessionEnds.empty() ? binding.session : session),
+                     word(end - begin), word(0)},
+          true);
+      for (size_t i = begin; i < end; ++i) {
+        auto &[placeholder, raw] = readouts[i];
+        Value shifted =
+            arith::ShRUIOp::create(builder, loc, flips, word(i - begin));
+        Value flip =
+            arith::TruncIOp::create(builder, loc, builder.getI1Type(), shifted);
+        Value bit = arith::XOrIOp::create(builder, loc, raw, flip);
+        if (!frameInputs.empty())
+          for (unsigned input : frameInputs[i]) {
+            // The joint observable includes the earlier raw parity. Restore
+            // the frame that actually drove the selected physical gates.
+            bit = arith::XOrIOp::create(builder, loc, bit,
+                                        readouts[input].rawParity);
+            bit = arith::XOrIOp::create(builder, loc, bit, corrected[input]);
+          }
+        if (placeholder.value())
           bit = arith::XOrIOp::create(
               builder, loc, bit,
               arith::ConstantIntOp::create(builder, loc, 1, 1));
-        if (!frameInputs.empty())
-          for (unsigned input : frameInputs[index])
-            bit = arith::XOrIOp::create(builder, loc, bit, readouts[input]);
-        readout.getResult().replaceAllUsesWith(bit);
+        corrected.push_back(bit);
+        placeholder.getResult().replaceAllUsesWith(bit);
       }
-      readout.erase();
+      begin = end;
     }
+    for (auto &readout : readouts)
+      readout.placeholder.erase();
   }
-  return entry;
+  return success();
 }
 
 /// Translates one op at `builder`'s insertion point. A case emits Quake, maps

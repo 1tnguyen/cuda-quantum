@@ -108,8 +108,8 @@ def clifford_projection(schedule):
 
     A CX followed by a role exchange has the coherent action of two opposite
     CXs. Only the forward physical CX receives a fault. A software SWAP is
-    three fault-free CXs. Deferred measurement gives the coherent equivalent
-    of the measurement-controlled X frame.
+    represented by three coherent CXs, all removed by physical lowering.
+    Deferred measurement represents the measurement-controlled X frame.
     """
     for step in schedule:
         gate, source, target, pairs = step
@@ -224,9 +224,9 @@ def colour_code(distance, decoder):
         """Apply CX to indexed pairs in the named source and target banks.
 
         For a virtual move or deferred frame update, emit H-CZ-H on the
-        specified pairs (H on each target). This realizes the same CX while
-        adding no CX fault site to the example's independent-CX noise model.
-        The colour-code physical lowering removes this coherent representation.
+        specified pairs (H on each target). Physical lowering implements these
+        operations in software. The decoder uses the same extraction schedule
+        to exclude these representatives from physical gate noise.
         """
         if not pairs:
             return block

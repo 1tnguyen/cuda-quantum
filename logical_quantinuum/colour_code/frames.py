@@ -59,6 +59,33 @@ def _round_pattern(faces, rotation, base):
     return pattern, actions
 
 
+def extraction_noise_sites(projection, distance):
+    """Identify software gates and measurement-controlled Xs in the gadget EDEM."""
+    faces, rotation, _, _ = lattice(distance)
+    pattern, actions = _round_pattern(faces, rotation, 0)
+    names = {"R": "reset", "H": "h", "CX": "x", "CZ": "z", "M": "mz"}
+    gates, software, feedback = [], set(), {}
+    for op in projection.instructions:
+        width = 2 if op.kind in ("CX", "CZ") else 1
+        omitted = []
+        for i in range(0, len(op.carriers), width):
+            action, pairs = actions.get(len(gates), (None, ()))
+            gates.append((names[op.kind], op.carriers[i:i + width]))
+            omitted.append(action in ("omit", "omit_exchange"))
+            if action == "feedback":
+                feedback[op.measurement_start +
+                         i] = (op.site_id, tuple(b for _, b in pairs))
+        if any(omitted):
+            if not all(omitted):
+                raise ValueError(
+                    "projected gate mixes software and physical operations")
+            software.add(op.site_id)
+    if gates != pattern:
+        raise ValueError(
+            "projected extraction differs from the physical lowering schedule")
+    return software, feedback
+
+
 def _pauli_branch(op):
     """Check that both arms preserve wire order and the incoming Pauli frame."""
     for region in op.regions:

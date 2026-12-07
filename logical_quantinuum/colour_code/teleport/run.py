@@ -41,14 +41,8 @@ def teleport(basis: int, minus: bool) -> tuple[bool, bool, bool]:
     x.ctrl(q[1], q[2])
     x.ctrl(q[0], q[1])
     h(q[0])
-    # Encoded readout uses two sessions for all four Bell outcomes.
-    #
-    # A,B records --+--> ID 0 --> a,b --> conditional X and Z on C
-    #               |
-    #               +--> ID 1 --> joint parity --> apply frame --> receiver sign
-    # C readout ----------^
-    #
-    # The frame uses b for Z verification, a for X, and a XOR b for Y.
+    # Decode A and B before driving physical X/Z on C. The final session
+    # includes the selected correction gadgets and the earlier Bell records.
     a = mz(q[0])
     b = mz(q[1])
     if b:

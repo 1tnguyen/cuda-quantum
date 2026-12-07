@@ -18,8 +18,8 @@ ENTANGLER_P = 1 - math.sqrt(1 - 5 * .00079 / 4)
 
 
 DECODER_RESET = "reset_decoder_ui64"
-DECODER_SUBMIT = "enqueue_syndromes_mapped_ui64"
-DECODER_GET = "get_logical_measurements_ui64"
+DECODER_SUBMIT = "enqueue_syndromes_ui64"
+DECODER_GET = "get_corrections_ui64"
 
 
 def colour_device(distance, blocks):
@@ -28,9 +28,12 @@ def colour_device(distance, blocks):
     The device declares readout capacity. Individual kernels specialize
     the number of logical results and session boundaries at compilation.
     """
-    decoder = cql.qec.DecoderSpec(
-        "colour_decoder", session_id=0, num_observables=blocks,
-        reset=DECODER_RESET, submit=DECODER_SUBMIT, logical_readout=DECODER_GET)
+    decoder = cql.qec.DecoderSpec("colour_decoder",
+                                  session_id=0,
+                                  num_observables=blocks,
+                                  reset=DECODER_RESET,
+                                  submit=DECODER_SUBMIT,
+                                  correction=DECODER_GET)
     code, gadgets = colour_code(distance, decoder)
     architecture = cql.devices.QECArchitecture("colour",
                                                code.default_encoding,

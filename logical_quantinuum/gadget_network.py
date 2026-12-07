@@ -86,8 +86,7 @@ def _measurement_layout(layers, gadgets):
                 })
             if not gadget.outputs.blocks:
                 observable, = contract.observables
-                # The physical decode operation owns inversion. The CUDA-QX
-                # raw-readout node receives the unsigned local measurement map.
+                # Record the unsigned parity for inspecting the selected circuit.
                 support = tuple(
                     sorted(offset + indices[r.name]
                            for r in observable.parity.records))
@@ -168,19 +167,15 @@ def decoder_configuration(layers,
         "use_osd": True,
         "osd_method": 1
     }
-    raw = [r.support for r in reads]
     if readout_plan is None:
         if observable_groups is not None:
             flips = [_parity(flips, group) for group in observable_groups]
-        return decoder_yaml(
-            num_faults=fault_port.size,
-            checks=checks,
-            flips=flips,
-            detectors=detectors,
-            probabilities=probabilities,
-            readouts=[[v - reads[0].start for v in row] for row in raw],
-            terminal_width=reads[-1].end - reads[0].start,
-            inner=inner)
+        return decoder_yaml(num_faults=fault_port.size,
+                            checks=checks,
+                            flips=flips,
+                            detectors=detectors,
+                            probabilities=probabilities,
+                            inner=inner)
     if observable_groups is not None or len(reads) != len(
             readout_plan.frame_inputs):
         raise ValueError(
@@ -204,19 +199,16 @@ def decoder_configuration(layers,
         o = [_parity(flips, group) for group in groups]
         priors = probabilities
         if len(readout_plan.session_ends) > 1:
-            h, o, priors = _prefix_columns(h, o, priors, canonical_columns=canonical_columns)
-        support = [_parity(raw, g) for g in groups]
-        # The CUDA-QX readout node consumes the suffix ending at FINAL.
-        start = min(reads[i].start for g in groups for i in g)
-        config = decoder_yaml(
-            num_faults=len(priors),
-            checks=h,
-            flips=o,
-            probabilities=list(priors),
-            detectors=detectors[:count],
-            readouts=[[v - start for v in row] for row in support],
-            terminal_width=reads[end - 1].end - start,
-            inner=inner)
+            h, o, priors = _prefix_columns(h,
+                                           o,
+                                           priors,
+                                           canonical_columns=canonical_columns)
+        config = decoder_yaml(num_faults=len(priors),
+                              checks=h,
+                              flips=o,
+                              probabilities=list(priors),
+                              detectors=detectors[:count],
+                              inner=inner)
         if len(readout_plan.session_ends) == 1:
             return config
         document = yaml.safe_load(config)

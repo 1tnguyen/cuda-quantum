@@ -61,7 +61,7 @@ def make_circuit_memory():
 
 
 def _reference(distance, rounds, noise, data_depolarization=0):
-    return stim.Circuit.generated(
+    generated = stim.Circuit.generated(
         "surface_code:rotated_memory_z",
         distance=distance,
         rounds=rounds,
@@ -69,6 +69,19 @@ def _reference(distance, rounds, noise, data_depolarization=0):
         after_clifford_depolarization=noise.after_clifford_depolarization,
         before_measure_flip_probability=noise.before_measure_flip_probability,
         after_reset_flip_probability=noise.after_reset_flip_probability)
+
+    if noise.after_two_qubit_depolarization is None:
+        return generated
+    # Stim's generator has one common Clifford rate. Substitute the requested
+    # entangler rate at each physical CX in the independently generated circuit.
+    circuit = stim.Circuit()
+    for op in generated.flattened():
+        if op.name != "DEPOLARIZE2":
+            circuit.append(op)
+        if op.name == "CX" and noise.after_two_qubit_depolarization:
+            circuit.append("DEPOLARIZE2", op.targets_copy(),
+                           noise.after_two_qubit_depolarization)
+    return circuit
 
 
 def _surface_circuit_contents(circuit):

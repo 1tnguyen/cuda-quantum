@@ -15,6 +15,7 @@ import stim
 import cudaq
 import cudaq.logical as cql
 import cudaq_edem as edem
+from logical_quantinuum.colour_code.architecture import _gadget_edem
 from logical_quantinuum.colour_code.clifford_rb.cliffords import sequence
 from logical_quantinuum.colour_code.clifford_rb.run import benchmark
 from logical_quantinuum.colour_code.device import colour_device
@@ -24,7 +25,7 @@ from logical_quantinuum.colour_code.memory.run import memory, Y_BASIS
 from logical_quantinuum.gadget_network import measurement_maps
 
 
-def executed_circuit(module, probability):
+def executed_circuit(module, noise):
     """Read the physical wire SSA and the packed bits actually enqueued to CUDA-QX."""
     circuit = stim.Circuit()
     carriers, bits, words, constants = {}, {}, {}, {}
@@ -53,11 +54,27 @@ def executed_circuit(module, probability):
                 # All extraction role swaps and frame feedback are software.
                 assert gate == "X"
                 gate = "CX"
-            circuit.append(gate, qs)
-            if gate == "CX":
-                circuit.append("DEPOLARIZE1", qs, probability)
+            if gate == "M":
+                circuit.append(gate, qs, noise.before_measure_flip_probability)
+            else:
+                circuit.append(gate, qs)
+                if gate == "R":
+                    circuit.append("X_ERROR", qs,
+                                   noise.after_reset_flip_probability)
+                elif gate == "CX":
+                    if noise.after_two_qubit_depolarization:
+                        circuit.append("DEPOLARIZE2", qs,
+                                       noise.after_two_qubit_depolarization)
+                    if isinstance(noise,
+                                  cql.compiler.IndependentCXDepolarizingNoise):
+                        circuit.append("DEPOLARIZE1", qs, noise.probability)
+                else:
+                    circuit.append("DEPOLARIZE1", qs,
+                                   noise.after_clifford_depolarization)
             carriers.update(zip(list(op.results)[-len(qs):], qs, strict=True))
-        elif name == "arith.xori":
+        elif name == "arith.xori" and all(v in bits for v in args):
+            # Track physical-record parities. A decoder-corrected output is
+            # outside the Clifford circuit used to predict syndrome records.
             bits[op.result] = bits[args[0]] ^ bits[args[1]]
         elif name == "arith.constant":
             constants[op.result] = op.attributes["value"].value
@@ -73,14 +90,17 @@ def executed_circuit(module, probability):
             assert left.keys().isdisjoint(right)
             words[op.result] = left | right
         elif name == "cc.device_call" and op.attributes[
-                "callee"].value == "enqueue_syndromes_mapped_ui64":
+                "callee"].value == "enqueue_syndromes_ui64":
             word = words[args[2]]
             submitted.extend(word[k] for k in range(constants[args[1]]))
     return circuit, submitted
 
 
-@pytest.mark.parametrize("distance,blocks", [(3, 2), (5, 1), (7, 1)])
-def test_executed_frames_match_gadget_fault_model(distance, blocks):
+@pytest.mark.parametrize("distance,blocks,detailed", [(3, 2, False),
+                                                      (5, 1, False),
+                                                      (7, 1, False),
+                                                      (3, 2, True)])
+def test_executed_frames_match_gadget_fault_model(distance, blocks, detailed):
     device, gadgets = colour_device(distance, blocks=blocks)
     target = cql.targets.Target.from_device("colour_frames_test", device)
     target.compile_target.stages[0].ir_output_profile.unroll_loops = "all"
@@ -115,7 +135,7 @@ def test_executed_frames_match_gadget_fault_model(distance, blocks):
             elif op.name == "quake.discriminate":
                 read_positions.append(measured)
             elif op.name == "cc.device_call" and op.attributes[
-                    "callee"].value == "enqueue_syndromes_mapped_ui64":
+                    "callee"].value == "enqueue_syndromes_ui64":
                 packet_positions.append(measured)
         for i in range(3):
             last_measurement = 12 + (i + 1) * 12
@@ -123,7 +143,13 @@ def test_executed_frames_match_gadget_fault_model(distance, blocks):
                                     4 * i] == [last_measurement] * 4
             assert read_positions[12 + 12 * i:24 +
                                   12 * i] == [last_measurement] * 12
-    circuit, submitted = executed_circuit(module, .001)
+    noise = (cql.compiler.StandardDepolarizingNoise(
+        after_clifford_depolarization=.0002,
+        after_two_qubit_depolarization=.001,
+        before_measure_flip_probability=.0004,
+        after_reset_flip_probability=.0003) if detailed else
+             cql.compiler.IndependentCXDepolarizingNoise(probability=.001))
+    circuit, submitted = executed_circuit(module, noise)
     assert len(submitted) == circuit.num_measurements
     # Over three orientations every original data ion reaches an ancilla
     # measurement. Exclude both preparation and destructive data readout.
@@ -154,8 +180,7 @@ def test_executed_frames_match_gadget_fault_model(distance, blocks):
     for i, row in enumerate(observables):
         circuit.append("OBSERVABLE_INCLUDE", records(row,
                                                      len(submitted) - width), i)
-    noise = cql.compiler.IndependentCXDepolarizingNoise(probability=.001)
-    models = {g: cql.analysis.edem_from_gadget(g, noise=noise) for g in used}
+    models = {g: _gadget_edem(g, distance, noise) for g in used}
     composed = cql.analysis.compose_gadget_layers(layers, models)
     independent, _ = edem.coalesce_dem_columns(
         edem.factorize_dem(edem.project_DEM(composed)))

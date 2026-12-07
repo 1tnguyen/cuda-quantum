@@ -211,8 +211,8 @@ def _check_probability(value: float) -> None:
         raise ValueError("fault probability must be finite in [0, 1]")
 
 
-def standard_depolarizing_faults(projection, noise, *,
-                                 depolarizations=()) -> FaultSet:
+def standard_depolarizing_faults(
+    projection, noise, *, depolarizations=(), software_sites=()) -> FaultSet:
     """Place the standard circuit noise policy on a Clifford projection.
 
     Uses the same channel placement as ``compiler.emit_stim``. Additional
@@ -220,6 +220,10 @@ def standard_depolarizing_faults(projection, noise, *,
     values with projection-local instruction sites and carriers. Measurement
     noise inserts a physical anticommuting Pauli before measurement, preserving
     its effect even if the measured carrier is subsequently reused without reset.
+
+    Software-only Clifford instruction IDs can be supplied as
+    ``software_sites`` to suppress after-gate noise on coherent representations
+    of classical operations. Explicit before-site placements still apply.
 
     The result keeps exclusive one-/two-qubit Pauli alternatives and independent
     reset/measurement faults. No Stim dependency or probability approximation.
@@ -254,12 +258,21 @@ def standard_depolarizing_faults(projection, noise, *,
                     ElementaryFault(f"fault{len(faults)}", channel.probability,
                                     (PauliInsertion(site, ((q, basis),)),)))
 
+    # Software-only instructions still propagate Paulis in the ideal projection.
+    # Keep their sites on the timeline but place no operation-attached channels.
+    software_sites = set(software_sites)
+    if software_sites.difference(op.site_id
+                                 for op in projection.instructions
+                                 if op.kind in ("I", "X", "Y", "Z", "H", "S",
+                                                "S_DAG", "CX", "CZ", "SWAP")):
+        raise ValueError("software site must name a projected unitary gate")
     previous = ""
     for index, op in enumerate(projection.instructions):
         for channel in before[index]:
             place(channel, previous)
-        for channel in after[index]:
-            place(channel, op.site_id)
+        if op.site_id not in software_sites:
+            for channel in after[index]:
+                place(channel, op.site_id)
         previous = op.site_id
     return FaultSet(tuple(faults), tuple(groups))
 

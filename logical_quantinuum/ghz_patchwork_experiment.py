@@ -56,12 +56,11 @@ def ghz_surgery(n: int, x_basis: bool):
 
 
 def run(n, distance, rounds, basis, p, shots):
-    decoder = cql.qec.DecoderSpec(
-        'ghz_surgery_decoder',
-        reset='reset_decoder_ui64',
-        submit='enqueue_syndromes_mapped_ui64',
-        logical_readout='get_logical_measurements_ui64',
-        num_observables=n)
+    decoder = cql.qec.DecoderSpec('ghz_surgery_decoder',
+                                  reset='reset_decoder_ui64',
+                                  submit='enqueue_syndromes_ui64',
+                                  correction='get_corrections_ui64',
+                                  num_observables=n)
     memory = surface.interleaved_nz_definitions(distance, decoder=decoder)
     # Build each seam orientation once. The P2 rungs and their EDEMs share it.
     seams = [

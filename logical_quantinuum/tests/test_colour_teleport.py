@@ -7,6 +7,7 @@
 # ============================================================================ #
 """Exercise both decoded Bell controls while the receiver remains live."""
 import cudaq
+import cudaq.logical as cql
 import numpy as np
 import pytest
 import yaml
@@ -91,8 +92,10 @@ def test_successive_decisions_share_z_gadget_and_propagate_committed_frame():
     cudaq.set_target("stim")
     setup = configure_decoder(copy_twice, architecture=ColourCode(3, blocks=3),
                               noise_model=decoder_noise(0.))
-    assert setup.readout_plan.session_ends == (1, 2, 3)
-    assert setup.readout_plan.frame_inputs == ((), (0,), (0, 1))
+    assert len(setup.readout_plan) == 4
+    for plan in setup.readout_plan.values():
+        assert plan.session_ends == (1, 2, 3)
+        assert plan.frame_inputs == ((), (0,), (0, 1))
     with configured_decoder(setup.config):
         bits = np.asarray(cudaq.run(setup.kernel, shots_count=64))
     assert np.all(bits[:, :1] == bits)
@@ -110,3 +113,22 @@ def test_same_architecture_can_run_a_smaller_terminal_kernel():
         bits = np.asarray(cudaq.run(setup.kernel, shots_count=32))
     assert np.all(bits[:, 0] == bits[:, 1])
 
+
+def test_noisy_physical_paulis_split_receiver_sessions():
+    cudaq.set_target("stim")
+    noise = cql.compiler.StandardDepolarizingNoise(
+        after_clifford_depolarization=.0001,
+        after_two_qubit_depolarization=.001,
+        after_reset_flip_probability=.0002,
+        before_measure_flip_probability=.0003)
+    setup = configure_decoder(run.teleport,
+                              run.Y,
+                              False,
+                              architecture=ColourCode(3, 3),
+                              noise_model=noise)
+    ids = {history: sessions for history, _, sessions in setup.kernel.paths}
+    assert len({prefix for prefix, _ in ids.values()}) == 1
+    assert len({receiver for _, receiver in ids.values()}) == 3
+    assert ids[False, True] == ids[True, False]
+    assert all(
+        p.frame_inputs[-1] == (0, 1) for p in setup.readout_plan.values())

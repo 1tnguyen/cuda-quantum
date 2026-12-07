@@ -66,8 +66,8 @@ struct ImportState {
 };
 
 // Which op set a region accepts. Repeat bodies additionally permit closed
-// iteration-local prepare/measure/discard lifecycles. Adaptive branches
-// must agree on which outgoing wire slots still own a live qubit.
+// iteration-local prepare/measure/discard lifecycles; adaptive branches remain
+// gate-only so their ownership join stays explicit.
 enum class RegionPolicy { Entry, RepeatBody, IfBranch };
 
 // A cc.loop proven to be a normalized constant-trip counted loop.
@@ -1070,7 +1070,7 @@ private:
 
   // Convert one source operation into the current qlx region. Repeat bodies
   // may own iteration-local preparation and destructive measurement sites;
-  // adaptive branches must join with matching live wire and bit types.
+  // adaptive branches remain gate-only so their ownership join is explicit.
   LogicalResult importOperation(Operation &source, OpBuilder &builder,
                                 ImportState &state, RegionPolicy policy) {
     const bool structured = policy != RegionPolicy::Entry;
@@ -1216,6 +1216,10 @@ private:
           return importLoop(loop, builder, state);
         })
         .Case<cudaq::cc::IfOp>([&](auto ifop) -> LogicalResult {
+          if (structured && !constInt(ifop.getCondition()))
+            return ifop.emitOpError(
+                "nested adaptive control is outside the Quake-to-P0 "
+                "contract; flatten or outline the nested region");
           return importIf(ifop, builder, state, policy);
         })
         .Case<mlir::arith::ConstantOp>([&](auto) -> LogicalResult {
@@ -1252,19 +1256,27 @@ private:
           return success();
         })
         .Case<cudaq::quake::MzOp>([&](auto m) -> LogicalResult {
+          if (structured && !repeatBody)
+            return rejectStructured(m, "measurement");
           return convertMeasurement(m, qlx::Pauli::Z, builder, state.wireOwners,
                                     state.classicalBits, state.measuredWires);
         })
         .Case<cudaq::quake::MxOp>([&](auto m) -> LogicalResult {
+          if (structured && !repeatBody)
+            return rejectStructured(m, "measurement");
           return convertMeasurement(m, qlx::Pauli::X, builder, state.wireOwners,
                                     state.classicalBits, state.measuredWires);
         })
         .Case<cudaq::quake::MyOp>([&](auto m) -> LogicalResult {
+          if (structured && !repeatBody)
+            return rejectStructured(m, "measurement");
           return convertMeasurement(m, qlx::Pauli::Y, builder, state.wireOwners,
                                     state.classicalBits, state.measuredWires);
         })
         .Case<cudaq::quake::DiscriminateOp>(
             [&](auto discriminate) -> LogicalResult {
+              if (structured && !repeatBody)
+                return rejectStructured(discriminate, "discrimination");
               auto found =
                   state.classicalBits.find(discriminate.getMeasurement());
               if (found == state.classicalBits.end())
@@ -1491,14 +1503,6 @@ private:
         return failure();
     auto cont = cast<cudaq::cc::ContinueOp>(sb.getTerminator());
     for (auto [res, val] : llvm::zip(ifop.getResults(), cont.getOperands())) {
-      if (auto bit = state.classicalBits.lookup(val)) {
-        state.classicalBits[res] = bit;
-        continue;
-      }
-      if (state.measuredWires.erase(val)) {
-        state.measuredWires.insert(res);
-        continue;
-      }
       auto found = state.wireOwners.find(val);
       if (found == state.wireOwners.end())
         return cont.emitOpError("yields a wire with no live P0 qubit value");
@@ -1525,11 +1529,13 @@ private:
                               "measurement-derived (discriminated) condition");
 
     auto linearArgs = ifop.getLinearArgs();
-    for (Type type : ifop.getResultTypes())
-      if (!isa<cudaq::quake::WireType, cudaq::quake::MeasureType>(type) &&
-          !type.isInteger(1))
-        return ifop.emitOpError(
-            "conditional results must be wires or decoded bits");
+    unsigned k = ifop.getNumResults();
+    if (linearArgs.size() != k)
+      return ifop.emitOpError("conditional must thread one wire carry per "
+                              "result (gate-only branches)");
+    for (Type t : ifop.getResultTypes())
+      if (!isa<cudaq::quake::WireType>(t))
+        return ifop.emitOpError("conditional results must be !quake.wire");
 
     SmallVector<Value> incoming;
     for (Value w : linearArgs) {
@@ -1541,12 +1547,13 @@ private:
     }
 
     Location loc = ifop.getLoc();
-    // A post-measurement Quake wire has no P0 owner. Infer the result
-    // boundary from both arms, including any classical measurement handles.
-    auto condition = condOwner->second;
-    auto scratch = qlx::cflow::IfOp::create(builder, loc, TypeRange{},
-                                            condition, StringAttr{});
-    SmallVector<Type> slots;
+    auto lqty = qlx::LogicalQubitType::get(builder.getContext());
+    SmallVector<Type> resTypes(k, lqty);
+    auto qif = qlx::cflow::IfOp::create(builder, loc, resTypes,
+                                        condOwner->second, StringAttr{});
+
+    // Lower one cc.if branch into a cflow.if branch block (carries captured,
+    // not block-args). An absent else is a synthesized identity.
     auto lowerBranch = [&](Region &src, Region &dst) -> LogicalResult {
       OpBuilder::InsertionGuard guard(builder);
       Block *bb = builder.createBlock(&dst);
@@ -1559,9 +1566,6 @@ private:
         if (sb.getNumArguments() != linearArgs.size())
           return ifop.emitOpError("cc.if branch arity mismatch");
         ImportState bs;
-        // Dominating decoded predicates may control nested regions. Quantum
-        // ownership still enters the branch only through its wire arguments.
-        bs.classicalBits = state.classicalBits;
         for (unsigned i = 0; i < linearArgs.size(); ++i)
           bs.wireOwners[sb.getArgument(i)] = incoming[i];
         for (Operation &inner : sb.without_terminator())
@@ -1569,58 +1573,26 @@ private:
                   importOperation(inner, builder, bs, RegionPolicy::IfBranch)))
             return failure();
         auto cont = cast<cudaq::cc::ContinueOp>(sb.getTerminator());
-        for (Value value : cont.getOperands()) {
-          if (bs.measuredWires.contains(value))
-            yields.push_back(Value{});
-          else if (auto wire = bs.wireOwners.lookup(value))
-            yields.push_back(wire);
-          else if (auto bit = bs.classicalBits.lookup(value))
-            yields.push_back(bit);
-          else
+        for (Value v : cont.getOperands()) {
+          auto found = bs.wireOwners.find(v);
+          if (found == bs.wireOwners.end())
             return cont.emitOpError(
-                "yields neither a live wire nor a decoded bit");
+                "yields a wire with no live P0 qubit value");
+          yields.push_back(found->second);
         }
       }
-      if (yields.size() != ifop.getNumResults())
+      if (yields.size() != k)
         return ifop.emitOpError("conditional branch yields the wrong arity");
-      SmallVector<Type> types;
-      SmallVector<Value> live;
-      for (Value v : yields) {
-        types.push_back(v ? v.getType() : Type{});
-        if (v)
-          live.push_back(v);
-      }
-      if (&dst == &scratch.getThenRegion())
-        slots = std::move(types);
-      else if (slots != types)
-        return ifop.emitOpError(
-            "branches must agree on live wires and decoded bits");
-      qlx::cflow::YieldOp::create(builder, loc, live);
+      qlx::cflow::YieldOp::create(builder, loc, yields);
       return success();
     };
 
-    if (failed(lowerBranch(ifop.getThenRegion(), scratch.getThenRegion())) ||
-        failed(lowerBranch(ifop.getElseRegion(), scratch.getElseRegion())))
+    if (failed(lowerBranch(ifop.getThenRegion(), qif.getThenRegion())) ||
+        failed(lowerBranch(ifop.getElseRegion(), qif.getElseRegion())))
       return failure();
 
-    SmallVector<Type> types;
-    for (Type type : slots)
-      if (type)
-        types.push_back(type);
-    auto qif =
-        qlx::cflow::IfOp::create(builder, loc, types, condition, StringAttr{});
-    qif.getThenRegion().takeBody(scratch.getThenRegion());
-    qif.getElseRegion().takeBody(scratch.getElseRegion());
-    scratch.erase();
-    unsigned index = 0;
-    for (auto [old, type] : llvm::zip(ifop.getResults(), slots)) {
-      if (!type)
-        state.measuredWires.insert(old);
-      else if (type.isInteger(1))
-        state.classicalBits[old] = qif.getResult(index++);
-      else
-        state.wireOwners[old] = qif.getResult(index++);
-    }
+    for (unsigned i = 0; i < k; ++i)
+      state.wireOwners[ifop.getResult(i)] = qif.getResult(i);
     return success();
   }
 

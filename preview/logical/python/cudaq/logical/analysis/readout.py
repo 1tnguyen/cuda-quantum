@@ -9,7 +9,7 @@
 from dataclasses import dataclass
 
 from cudaq.logical import std
-from .edem import standard_depolarizing_faults
+from .paths import path_operations
 
 
 @dataclass(frozen=True)
@@ -47,38 +47,26 @@ class PathDependentReadout(ValueError):
     """The arms require separate gadget sequences and decoder models."""
 
 
-def _guarded_pauli(op, by_name, noise, checked_paulis):
-    """Return the carried patch and Pauli after checking both branch bodies."""
-    from cudaq.logical.compiler import compile, project_clifford
-
+def _guarded_pauli(op, by_name):
+    """Recognize a logical X/Z feedback frame for reconstructing joint parities."""
     then, other = (list(r.blocks[0].operations) for r in op.regions)
     if (len(op.operands) != 1 or len(op.results) != 1 or len(then) != 2 or
             len(other) != 1 or then[0].operation.name != "fabric.call" or
             len(then[0].operands) != 1 or len(then[0].results) != 1 or
             list(then[1].operands) != list(then[0].results) or
             list(other[0].operands) != list(then[0].operands)):
-        raise PathDependentReadout("branch requires path-dependent gadget models")
+        return None
     g = by_name[then[0].attributes["callee"].value]
     if g.implements not in (std.x, std.z):
-        raise PathDependentReadout("branch needs a path-dependent detector error model")
-    if g not in checked_paulis:
-        projection = project_clifford(compile(g.contract))
-        if (any(inst.kind not in ("X", "Y", "Z", "I")
-                for inst in projection.instructions) or
-                standard_depolarizing_faults(projection, noise).faults):
-            raise PathDependentReadout(
-                "guarded Pauli changes the fault or record history")
-        checked_paulis.add(g)
+        return None
     return other[0].operands[0], g.implements
 
 
-def selected_readout_plan(encoded, gadgets, *, noise):
-    """Follow selected patch calls and measurement-controlled logical Paulis.
+def selected_readout_plan(encoded, gadgets, *, history=None, noise=None):
+    """Return every executed gadget and the parity frame for each decoded read.
 
-    Returns gadget layers in physical record order and a plan for the
-    unconditional destructive reads. A guarded Pauli is frame-equivalent
-    when its physical implementation consists of noiseless Paulis.
-    Reject branches that change the fault process or measurement history.
+    Conditional protocols require a structural branch history. The optional
+    legacy noise argument has no effect on which physical gadgets execute.
     """
     root = encoded.definitions[encoded.root.symbol]
     if root.kind != "fabric.protocol":
@@ -88,6 +76,8 @@ def selected_readout_plan(encoded, gadgets, *, noise):
     if all(op.name in ("fabric.alloc", "fabric.call", "arith.constant",
                        "fabric.protocol_return") for op in operations):
         from .chain import selected_gadget_layers
+        if history:
+            raise ValueError("branch history extends past the selected path")
         layers = selected_gadget_layers(encoded, gadgets)
         count = len(layers[-1])
         return layers, ReadoutPlan((count,), ((),) * count)
@@ -96,9 +86,23 @@ def selected_readout_plan(encoded, gadgets, *, noise):
         raise ValueError("ambiguous selected gadget names")
     owners, frames, bits = {}, {}, {}
     live, preparations, layers, reads, ends = [], [], [], [], []
-    checked_paulis = set()
 
-    for op in operations:
+    if history is None and any(
+            op.name == "cflow.if" and "decoder_decision" not in op.attributes
+            for op in operations):
+        raise PathDependentReadout(
+            "conditional readout requires a selected path")
+
+    for op, terminator in path_operations(operations, history or ()):
+        if terminator is not None:
+            for result, value in zip(op.results,
+                                     terminator.operands,
+                                     strict=True):
+                if value in owners:
+                    owners[result] = owners[value]
+                else:
+                    bits[result] = bits[value]
+            continue
         if op.name == "fabric.alloc":
             owners[op.result] = op.result
         elif op.name == "cflow.if":
@@ -108,15 +112,13 @@ def selected_readout_plan(encoded, gadgets, *, noise):
             controls = bits[op.operands[0]]
             if controls and max(controls) >= (ends[-1] if ends else 0):
                 ends.append(len(reads))
-            # Specializing a path retains the predicate as an empty branch.
-            # It forces the decoded condition to be available before either arm.
-            if ("decoder_decision" in op.attributes and not op.results and
-                    all(len(region.blocks[0].operations) == 1 for region in op.regions)):
+            if "decoder_decision" in op.attributes:
                 continue
-            patch_input, action = _guarded_pauli(op, by_name, noise,
-                                                 checked_paulis)
+            guarded = _guarded_pauli(op, by_name)
+            if guarded is None:
+                continue
+            patch_input, action = guarded
             patch = owners[patch_input]
-            owners[op.result] = patch
             frame = frames[patch][0 if action == std.x else 1]
             for control in controls:
                 # A measured control can itself carry a committed frame from
@@ -169,9 +171,8 @@ def selected_readout_plan(encoded, gadgets, *, noise):
                     z.symmetric_difference_update(x)
                 elif (action not in (std.x, std.z, std.idle) and
                       any(any(frames[patch]) for patch in targets)):
-                    # With explicit paths the gadget EDEM already includes its
-                    # action. A frame shortcut needs a known conjugation rule.
-                    raise PathDependentReadout(f"frame through {g.name} needs explicit paths")
+                    raise ValueError(
+                        f"unsupported feedback frame through {g.name}")
             owners.update(zip(op.results, targets, strict=True))
         elif op.name == "fabric.protocol_return":
             if any(v not in bits for v in op.operands):

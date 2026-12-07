@@ -45,8 +45,8 @@ CODE = cql.codes.Steane
 
 DECODER = cql.qec.DecoderSpec("factory_and_data",
                               reset="reset_decoder_ui64",
-                              submit="enqueue_syndromes_mapped_ui64",
-                              logical_readout="get_logical_measurements_ui64",
+                              submit="enqueue_syndromes_ui64",
+                              correction="get_corrections_ui64",
                               num_observables=5)
 
 
@@ -230,8 +230,6 @@ def decoder_configuration():
                         checks=detectors,
                         flips=observables,
                         detectors=detectors,
-                        readouts=observables,
-                        terminal_width=19,
                         inner={
                             "type": "multi_error_lut",
                             "lut_error_depth": 5
