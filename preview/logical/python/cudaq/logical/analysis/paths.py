@@ -53,6 +53,23 @@ def path_operations(operations, history):
         raise ValueError("branch history extends past the selected path")
 
 
+def branch_histories(encoded):
+    """Enumerate decisions in execution order without cloning the selected program."""
+    root = encoded.definitions[encoded.root.symbol]
+
+    def histories(block):
+        paths = [()]
+        for view in block.operations:
+            op = view.operation
+            if op.name == "cflow.if":
+                tails = [(taken, *tail) for taken in (False, True) for tail in
+                         histories(op.regions[0 if taken else 1].blocks[0])]
+                paths = [prefix + tail for prefix in paths for tail in tails]
+        return paths
+
+    return histories(root.op.regions[0].blocks[0])
+
+
 def selected_paths(encoded):
     """Yield each structural branch history and its verified, specialized P2 build.
 

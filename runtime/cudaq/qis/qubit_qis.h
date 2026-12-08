@@ -509,14 +509,6 @@ inline measure_result my(qubit &q) {
 #endif
 }
 
-/// Mark one logical memory round on a qubit.
-inline void idle(qubit &) {}
-
-/// Mark one shared logical memory round on two or more distinct qubits.
-template <typename... Qs>
-  requires(std::is_same_v<Qs, qubit> && ...)
-inline void idle(qubit &, qubit &, Qs &...) {}
-
 inline void reset(qubit &q) {
   getExecutionManager()->reset({q.n_levels(), q.id()});
 }

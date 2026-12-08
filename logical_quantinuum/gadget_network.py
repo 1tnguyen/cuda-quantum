@@ -84,8 +84,7 @@ def _measurement_layout(layers, gadgets):
                     for row in contract.output_syndromes
                     if row.endpoint == port
                 })
-            if not gadget.outputs.blocks:
-                observable, = contract.observables
+            for observable in contract.observables:
                 # Record the unsigned parity for inspecting the selected circuit.
                 support = tuple(
                     sorted(offset + indices[r.name]
@@ -97,7 +96,7 @@ def _measurement_layout(layers, gadgets):
 
 
 def measurement_maps(layers, gadgets):
-    """Return the detector and raw readout maps for a terminal measurement layer."""
+    """Return detector and raw readout maps in gadget execution order."""
     detectors, reads = _measurement_layout(layers, gadgets)
     start = reads[0].start
     return (detectors, [[i - start for i in r.support] for r in reads],
@@ -140,12 +139,37 @@ def decoder_configuration(layers,
                           *,
                           inner=None,
                           readout_plan=None,
-                          canonical_columns=False):
+                          canonical_columns=False,
+                          measurement_map=None):
     # Convert the composed EDEM to independent errors for CUDA-QX, merging
     # columns that flip the same detectors and logical observables.
     independent, _ = edem.coalesce_dem_columns(
         edem.factorize_dem(edem.project_DEM(model)))
     detectors, reads = _measurement_layout(layers, gadgets)
+    if measurement_map is not None:
+        if len(measurement_map) != reads[-1].end:
+            raise ValueError(
+                "frame map does not cover the complete record stream")
+        if any(
+                type(mask) is not int or mask < 0 or mask.bit_length() > i + 1
+                for i, mask in enumerate(measurement_map)):
+            raise ValueError(
+                "each frame must be a parity of raw events available at that measurement"
+            )
+
+        def raw_row(row):
+            mask = 0
+            for index in row:
+                mask ^= measurement_map[index]
+            indices = []
+            while mask:
+                bit = mask & -mask
+                indices.append(bit.bit_length() - 1)
+                mask ^= bit
+            return indices
+
+        detectors = [raw_row(row) for row in detectors]
+
     # Coalescing produces one fault port and one row block per output kind.
     # H and O use the same columns as the independent fault probabilities.
     rows = {
@@ -219,6 +243,7 @@ def decoder_configuration(layers,
     document["decoders"] = configs
     return yaml.safe_dump(document, sort_keys=False)
 
+
 def merge_decoder_configurations(configs):
     """Assign shared IDs to equivalent whole-shot models across mutually exclusive paths."""
     models, mappings = [], []
@@ -237,8 +262,10 @@ def merge_decoder_configurations(configs):
             # Identical fault signatures can be coalesced in a different
             # summation order on two paths. Retain the original probabilities.
             for i, (model, rates) in enumerate(models):
-                if (i not in ids and model == decoder and len(rates) == len(priors) and
-                        all(isclose(p, q, rel_tol=1e-12) for p, q in zip(priors, rates))):
+                if (i not in ids and model == decoder and
+                        len(rates) == len(priors) and all(
+                            isclose(p, q, rel_tol=1e-12)
+                            for p, q in zip(priors, rates))):
                     break
             else:
                 i = len(models)
@@ -247,6 +274,9 @@ def merge_decoder_configurations(configs):
         mappings.append(tuple(ids))
     if layout is None:
         raise ValueError("expected at least one decoder configuration")
-    document = dict(layout, decoders=[dict(model, error_rate_vec=rates, id=i)
-                                          for i, (model, rates) in enumerate(models)])
+    document = dict(layout,
+                    decoders=[
+                        dict(model, error_rate_vec=rates, id=i)
+                        for i, (model, rates) in enumerate(models)
+                    ])
     return yaml.safe_dump(document, sort_keys=False), mappings

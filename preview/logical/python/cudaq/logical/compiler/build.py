@@ -2527,16 +2527,17 @@ class Build:
         """Translate this physical Build to a Quake module for CUDA-Q
         algorithmic primitives like ``cudaq.run``.
 
-        A readout_plan partitions the packed record stream at first uses of
+        A readout_plan partitions the measurement record stream at first uses of
         logical measurements and restores the requested output frame. The
         supplied runtime decoder configuration must implement the same plan.
 
-        Each call returns a new module, and the Build does not change. A
-        graph that the translation does not support raises ``RuntimeError``
+        Each call returns a new module with CUDA-QX decoder kernels linked for
+        the active target when the graph uses a decoder. A graph that the translation does not support raises ``RuntimeError``
         with the translation's diagnostic.
         """
 
-        return self._to_quake(report_acceptance=False, readout_plan=readout_plan)
+        return self._to_quake(report_acceptance=False,
+                              readout_plan=readout_plan)
 
     def postselected_kernel(self):
         """Return a CUDA-Q kernel reporting the original results and acceptance.
@@ -2544,12 +2545,17 @@ class Build:
         The last result is true when all unconditional in-graph postselection
         predicates passed. Every shot runs to completion. The caller filters
         the returned shots. A graph with no predicates always reports true.
+        Select the execution target before materializing this kernel.
         """
         from cudaq.kernel.kernel_decorator import _kernel_from_quake
 
         return _kernel_from_quake(self._to_quake(report_acceptance=True))
 
-    def _to_quake(self, *, report_acceptance, readout_plan=None):
+    def _to_quake(self,
+                  *,
+                  report_acceptance,
+                  readout_plan=None,
+                  route_decoder_records=False):
         if self.root.kind != "physical_graph":
             raise ValueError(
                 "`to_quake()` requires a `Build` of a physical graph, "
@@ -2564,22 +2570,31 @@ class Build:
 
         from cudaq.mlir._mlir_libs import _qlxRuntime
 
+        from .decoder_kernels import decoder_vector_limit, link_decoder_kernels
+
         module = self._fresh_module()
         if readout_plan is not None:
             from cudaq.logical.analysis.readout import ReadoutPlan
             if not isinstance(readout_plan, ReadoutPlan):
                 raise TypeError("readout_plan must be a ReadoutPlan")
-            graph = _top_level_symbol(module, self.root.symbol, {"phys.graph"}, "readout plan")
+            graph = _top_level_symbol(module, self.root.symbol, {"phys.graph"},
+                                      "readout plan")
             with module.context:
+                if route_decoder_records:
+                    graph.attributes[
+                        "route_decoder_records"] = mlir_ir.UnitAttr.get()
                 array = mlir_ir.DenseI64ArrayAttr.get
-                graph.attributes["decoder_session_ends"] = array(readout_plan.session_ends)
-                graph.attributes["decoder_frame_inputs"] = mlir_ir.ArrayAttr.get(
-                    [array(row) for row in readout_plan.frame_inputs])
+                graph.attributes["decoder_session_ends"] = array(
+                    readout_plan.session_ends)
+                graph.attributes[
+                    "decoder_frame_inputs"] = mlir_ir.ArrayAttr.get(
+                        [array(row) for row in readout_plan.frame_inputs])
         options = "entry=" + json.dumps(self.root.symbol)
         if report_acceptance:
             options += " report-acceptance=true"
+        options += f" decoder-vector-limit={decoder_vector_limit()}"
         _qlxRuntime.run_pass_capsule(module, "phys-to-quake{" + options + "}")
-        return module
+        return link_decoder_kernels(module)
 
     @property
     def content_sha256(self) -> str:

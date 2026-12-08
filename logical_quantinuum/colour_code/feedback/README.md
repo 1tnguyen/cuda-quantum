@@ -1,7 +1,7 @@
-# How a decoded measurement controls syndrome extraction
+# How a decoded measurement controls a logical gate
 
 In `conditional_round`, the first logical measurement decides whether the third
-patch undergoes a CX gate and a syndrome extraction round. CUDA-Q Logical
+patch is the target of a logical CX. CUDA-Q Logical
 prepares the physical kernel and the decoder models together. During a shot,
 the kernel applies the CUDA-QX correction to the decision parity while the
 other two patches are still live. The conditional gates and both final
@@ -84,26 +84,18 @@ the decision.
 
 ```text
 +--------------------------------+    +--------------------------------+
-|             H path             |    |      CX + extraction path      |
+|             H path             |    |             CX path            |
 | compose selected gadget EDEMs  |    | compose selected gadget EDEMs  |
 +--------------------------------+    +--------------------------------+
                  |                                     |
                  v                                     v
-+--------------------------------+    +--------------------------------+
-|   Full DEM: 18 detector rows   |    |   Full DEM: 24 detector rows   |
-| 3 logical outputs, 51 columns  |    | 3 logical outputs, 142 columns |
-+--------------------------------+    +--------------------------------+
-                 |                                     |
-                 v                                     v
-+--------------------------------+    +--------------------------------+
-|    Project at both readouts    |    |    Project at both readouts    |
-|  prefix: 22 cols | final: 48   |    |  prefix: 22 cols | final: 139  |
-+--------------------------------+    +--------------------------------+
+       Shared decision model                  Shared decision model
+       H final readout model                  CX final readout model
 ```
 
 1. **Compose the gadgets.** Each path starts with three preparations, H on patch
    0, X on patch 1, and a Z readout of patch 0. One continuation adds H. The
-   other adds CX and an extraction round. Both finish with Z readouts of patches
+   other adds CX. Both finish with Z readouts of patches
    1 and 2. For each distinct gadget, `edem_from_gadget` derives an error model
    from its Clifford circuit, detector and observable definitions, and the
    chosen noise model. `compose_gadget_layers` connects the models along the
@@ -138,12 +130,12 @@ the decision.
 | --- | ---: | ---: | ---: |
 | 0, shared decision | 25 | 12 × 22 | 1 × 22 |
 | 1, final after H | 39 | 18 × 48 | 2 × 48 |
-| 2, final after CX and extraction | 45 | 24 × 139 | 2 × 139 |
+| 2, final after CX | 39 | 18 × 58 | 2 × 58 |
 
 These dimensions come from compiling the distance-3 example with its default
 decoder noise prior. Each column counts a distinct modeled fault signature after
-projection. For the implementation, follow `_configure_layers` in
-`colour_code/architecture.py`, then `decoder_configuration`, `_prefix_columns`,
+projection. For the implementation, follow `bind_decoder` in
+`cudaq.logical.compiler`, then `decoder_configuration`, `_prefix_columns`,
 and `merge_decoder_configurations` in `gadget_network.py`.
 
 ## Follow one shot
@@ -174,12 +166,6 @@ assigns them.
 |              H(q[1])              |   |           CX(q[1], q[2])          |
 +-----------------------------------+   +-----------------------------------+
                   |                                       |
-                  |                                       v
-                  |                     +-----------------------------------+
-                  |                     |          Extract on q[2]          |
-                  |                     |          6 check records          |
-                  |                     +-----------------------------------+
-                  |                                       |
                   v                                       v
 +-----------------------------------+   +-----------------------------------+
 |          Read q[1], q[2]          |   |          Read q[1], q[2]          |
@@ -188,7 +174,7 @@ assigns them.
                   v                                       v
 +-----------------------------------+   +-----------------------------------+
 |             Session 1             |   |             Session 2             |
-|       Prefix + final records      |   |  Prefix + checks + final records  |
+|       Prefix + final records      |   |       Prefix + final records      |
 +-----------------------------------+   +-----------------------------------+
                   |                                       |
                   +-------------------+-------------------+
@@ -201,8 +187,7 @@ assigns them.
 
 **Each shot uses two of the three configured models.** Both arms need the same
 information for the first decision, so they share session 0. For the final
-readout, the CX arm has additional physical fault sites and six extra check
-records from `cudaq.idle(q[2])`. The H arm goes directly to readout. Each final
+readout, the arms have equal record widths and different gate fault signatures. Each final
 session receives the earlier records as well as its own arm's records. The
 kernel retains the packed words and submits the appropriate history when that
 session first needs a decoded result.
@@ -228,12 +213,16 @@ The `colour_code/` and `gadget_network.py` paths below are relative to `logical_
 
 | Question | Source |
 | --- | --- |
-| Which kernel and gadgets execute? | `colour_code/feedback/run.py:27` defines the conditional. `colour_code/gadgets.py:292`, `:361`, and `:365` define extraction, CX, and readout. |
-| How do the models get their IDs? | `colour_code/architecture.py:83` prepares each path. `gadget_network.py:230` merges equivalent decoder configurations and maps path-local IDs to runtime IDs. |
-| How do the paths become one kernel? | In `preview/logical/python/cudaq/logical/compiler/adaptive_kernel.py`, `_trace` arranges each session's record submissions and `_join` emits the common prefix and the decoded conditional. |
+| Which kernel and gadgets execute? | `colour_code/feedback/run.py:27` defines the conditional. `colour_code/gadgets.py:292`, `:361`, and `:365` define the available extraction, CX, and readout gadgets. |
+| How do the models get their IDs? | `cudaq.logical.compiler.bind_decoder` plans the sessions from the selected gadgets. `gadget_network.py:230` merges equivalent decoder configurations and maps path-local IDs to runtime IDs. |
+| How do the paths become one kernel? | These gates preserve physical layout. Logical lowers the conditional and routes its record history to the selected decoder session. |
 | What verifies the connection? | `logical_quantinuum/tests/test_colour_adaptive.py:35` injects a physical CX fault on the taken arm. The test at line 91 changes the prefix decoder's correction and checks that the physical branch changes. |
 
 The same mechanism handles successive measurement-controlled gates. Path
 specialization requires a finite set of branch histories over supported gadgets.
 The number of compiled paths can grow exponentially with the number of
 decisions.
+
+When both arms use a common physical layout, Logical lowers the structured
+protocol once. The decoder routing pass supplies the record prefix and model
+ID at each query. The teleportation example takes this path.

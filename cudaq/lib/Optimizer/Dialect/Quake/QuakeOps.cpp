@@ -1787,24 +1787,6 @@ void cudaq::quake::ExpPauliOp::getEffects(
         cast<cudaq::quake::OperatorInterface>(getOperation()));                \
   }
 
-void cudaq::quake::IdleOp::getEffects(EffectsVectorImpl &effects) {
-  getModedEffectsImpl(effects, {}, (*this)->getOpOperands());
-}
-
-LogicalResult cudaq::quake::IdleOp::verify() {
-  if (getTargets().empty())
-    return emitOpError("requires at least one target");
-  llvm::SmallDenseSet<Value> distinct;
-  for (Value target : getTargets())
-    if (!distinct.insert(target).second)
-      return emitOpError("requires distinct targets");
-  if (llvm::count_if(getTargets(), [](Value v) {
-        return isa<WireType>(v.getType());
-      }) != getNumResults())
-    return emitOpError("requires one result per wire target");
-  return verifyWireResultsAreLinear(getOperation());
-}
-
 BUILTIN_GATE_OPS(INSTANTIATE_OPERATOR_VERIFY)
 WIRE_OPS(INSTANTIATE_LINEAR_TYPE_VERIFY)
 

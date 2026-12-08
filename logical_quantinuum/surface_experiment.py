@@ -67,7 +67,6 @@ def run_decoded(kernel,
                            device=surface_device(memory.code, gadgets,
                                                  len(layers[0])))
     cudaq.set_target('stim')
-    qec.qecrt.load_quantinuum_realtime_decoding()
     shot_noise = cudaq.NoiseModel()
     # CUDA-Q represents CX as X with one control. Use the same operand noise
     # probability here as in the gadget EDEMs used to configure the decoder.

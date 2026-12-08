@@ -94,14 +94,14 @@ def test_signed_encoded_choi_generators(name):
 @pytest.mark.parametrize("kernel,pairs", [(repeated_map, {(0, 1)}),
                                           (repeated_transversal, {(0, 2),
                                                                   (1, 3)})])
-def test_six_interblock_layers_survive_quake_optimization(kernel, pairs):
+def test_six_interblock_layers_reach_the_scheduler(kernel, pairs):
     counts = Counter(q for op, q in source_ops(kernel, ()) if op == "cx")
     assert counts == {pair: 6 for pair in pairs}
 
 
 @pytest.mark.parametrize("distance", [3, 6])
 def test_memory_single_faults_and_persisted_dem(distance, tmp_path):
-    compiled = lower(memory, (20,), [helix(distance)])
+    compiled = lower(memory(20), (), [helix(distance)])
     noisy, _, _ = noisy_circuit(compiled, .001)
     dem = noisy.detector_error_model()
     assert all(
@@ -184,7 +184,7 @@ def test_memory_detector_projection_preserves_priors_and_logical_labels():
 
 @pytest.mark.parametrize("distance", [3, 6])
 def test_memory_detector_basis_and_cudaq_noise(distance, tmp_path):
-    model = lower(memory, (2,), [helix(distance)])
+    model = lower(memory(2), (), [helix(distance)])
     full, _, _ = noisy_circuit(model, .001)
     reduced, _ = project_terminal(full.detector_error_model())
     circuit, det, obs = physical_circuit(model, .001, 0., helios=False)
@@ -254,7 +254,7 @@ def test_memory_exhausted_search_has_a_valid_correction():
 
 def test_conditional_cudaq_executes_both_branches():
     # A logical S on one slot and its inverse require QEC between them.
-    instructions = [2, 6, 2, 2, 2, 6]
+    instructions = [[2], [2, 2, 2]]
     short, full = [
         lower(benchmark, (instructions,), [helix(6)],
               cliffords=True,
@@ -428,12 +428,7 @@ def test_composed_logical_memory_dem(distance, rounds):
     import cudaq_edem as edem
     from logical_quantinuum.c4_helix.memory.run import memory_device
     device, gadgets = memory_device(distance)
-    target = cql.targets.Target.from_device("helix_memory", device)
-    target.compile_target.stages[0].ir_output_profile.unroll_loops = "all"
-    logical = cql.compiler.import_quake(cudaq.compile(memory,
-                                                      rounds,
-                                                      target=target),
-                                        fold_preparation_h=True)
+    logical = memory(rounds)
     encoded = cql.compile(logical,
                           pipeline=cql.compiler.pipelines.qec(),
                           device=device)
@@ -468,7 +463,7 @@ def test_composed_logical_memory_dem(distance, rounds):
     for inst in circuit.without_noise():
         if inst.name not in ("DETECTOR", "OBSERVABLE_INCLUDE"):
             gates.append(inst)
-    assert gates == lower(memory, (rounds,), [helix(distance)]).circuit
+    assert gates == lower(memory(rounds), (), [helix(distance)]).circuit
 
 
 def test_logical_memory_gpu_readout(monkeypatch):
@@ -501,7 +496,6 @@ def test_logical_memory_gpu_readout(monkeypatch):
 def reversed_readout() -> tuple[bool, bool]:
     q = cudaq.qvector(2)
     h(q)
-    cudaq.idle(q[0])
     return mx(q[1]), mx(q[0])
 
 
@@ -517,7 +511,7 @@ def test_block_readout_preserves_return_order():
                           pipeline=cql.compiler.pipelines.qec(),
                           device=device)
     root = encoded.definitions[encoded.root.symbol]
-    assert root.calls() == ("prepare_d6_X", "read_d6_X_1")
+    assert root.calls() == ("prepare_d6_X", "read_d6_X_0")
     block = root.op.regions[0].blocks[0]
     read, ret = [op.operation for op in block.operations][-2:]
     assert list(ret.operands) == [read.results[1], read.results[0]]

@@ -24,7 +24,20 @@ def lower(kernel,
           decisions=None):
     code = packed_code(tuple(blocks), surface_flags)
     fabric = Packing(code)
-    events = list(source_ops(kernel, args))
+    if cliffords:
+        # Import each sampled Clifford separately so optimization cannot cancel
+        # gates across the boundaries used by the native Clifford synthesis.
+        sequence, = args
+        if not sequence:
+            raise ValueError("expected at least one Clifford")
+        programs = [list(source_ops(kernel, (gates,))) for gates in sequence]
+        events = programs[0]
+        clifford_gates = [[(op, qs)
+                           for op, qs in program
+                           if op not in ("prepare", "X", "Z")]
+                          for program in programs]
+    else:
+        events = list(source_ops(kernel, args))
     slots = tuple(qs[0] for op, qs in events if op == "prepare")
     if slots != tuple(range(code.k)):
         raise ValueError(
@@ -121,34 +134,24 @@ def lower(kernel,
             fabric.add(c)
     elif interblock:
         from .chain_map import append_cnot
-        # Each idle terminates one interblock gate layer (Appendix C, Fig. 14).
-        pending = []
-        for op, qs in body:
-            if op == "cx":
-                pending.append(qs)
-                continue
-            if (op, qs) == ("idle", (1,)) and blocks[0].k == 2:
-                continue
-            if (op, qs) != ("idle", (0,)):
-                raise ValueError("unexpected interblock workload")
-            a, b = blocks
+        a, b = blocks
+        layer = ([("cx", (0, 2)),
+                  ("cx", (1, 3))] if a.k == 2 else [("cx", (0, 1))])
+        for start in range(0, len(body), len(layer)):
+            if body[start:start + len(layer)] != layer:
+                raise ValueError(
+                    "unexpected logical actions in interblock layer")
             c = Schedule()
-            if a.k == 2 and pending == [(0, 2), (1, 3)]:
+            if a.k == 2:
                 for q in range(a.n):
                     c.gate("CX", q, q + a.n)
-            elif a.k == 1 and pending == [(0, 1)]:
-                append_cnot(c, a, b)
             else:
-                raise ValueError(
-                    "unexpected logical actions at interblock boundary")
+                append_cnot(c, a, b)
             fabric.add(c)
             syndrome_round()
-            pending = []
-        if pending:
-            raise ValueError("missing final interblock extraction")
     elif cliffords:
         from .clifford_rb.compiler import schedule_cliffords
-        schedule_cliffords(body, fabric, syndrome_round, bare=bare)
+        schedule_cliffords(clifford_gates, fabric, syndrome_round, bare=bare)
     else:
         for op, qs in body:
             if op == "h" and qs == (0,) and mixed and blocks[0] == surface5():

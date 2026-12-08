@@ -13,6 +13,7 @@ threshold” (2026). https://arxiv.org/abs/2610.24077
 from math import sqrt
 
 import cudaq
+import cudaq.logical as cql
 
 # Support both direct script execution and python -m.
 if not __package__:
@@ -29,8 +30,7 @@ Z_BASIS, X_BASIS, Y_BASIS = range(3)
 BASIS_INDEX = {"Z": Z_BASIS, "X": X_BASIS, "Y": Y_BASIS}
 
 
-@cudaq.kernel
-def memory(rounds: int, basis: int, minus: bool) -> bool:
+def memory(rounds: int, basis: int, minus: bool):
     """Store one logical Pauli eigenstate as in Lavasani et al., Figure 1 and Table 1.
 
     Starting from logical |0>, prepare the eigenstate selected by `basis`
@@ -43,20 +43,25 @@ def memory(rounds: int, basis: int, minus: bool) -> bool:
     decoded bit is False for +1 and True for -1, so a memory error occurs
     when the returned bit differs from `minus`.
     """
-    q = cudaq.qubit()
-    if minus:
-        x(q)
-    if basis != Z_BASIS:
-        h(q)
-    if basis == Y_BASIS:
-        s(q)
-    for _ in range(rounds):
-        cudaq.idle(q)
-    if basis == Y_BASIS:
-        s.adj(q)
-    if basis != Z_BASIS:
-        h(q)
-    return mz(q)
+
+    @cql.program(name="memory")
+    def store() -> bool:
+        q = cql.prepare_zero()
+        if minus:
+            q = cql.x(q)
+        if basis != Z_BASIS:
+            q = cql.h(q)
+        if basis == Y_BASIS:
+            q = cql.s(q)
+        for _ in range(rounds):
+            q = cql.idle(q, rounds=1)
+        if basis == Y_BASIS:
+            q = cql.sdg(q)
+        if basis != Z_BASIS:
+            q = cql.h(q)
+        return cql.measure_z(q)
+
+    return cql.compile(store)
 
 
 def run_state(distance, rounds, basis, minus, shots, p, seed, *, backend=None):
@@ -69,8 +74,9 @@ def run_state(distance, rounds, basis, minus, shots, p, seed, *, backend=None):
     set_target(backend, distance, 1, p)
     cudaq.set_random_seed(seed)
     architecture = ColourCode(distance, blocks=1)
-    setup = configure_decoder(memory, rounds, BASIS_INDEX[basis], minus,
-                              architecture=architecture, noise_model=decoder_noise(p))
+    setup = configure_decoder(memory(rounds, BASIS_INDEX[basis], minus),
+                              architecture=architecture,
+                              noise_model=decoder_noise(p))
     with configured_decoder(setup.config):
         measured = cudaq.run(setup.kernel, shots_count=shots, noise_model=shot_noise(p))
     if len(measured) != shots:

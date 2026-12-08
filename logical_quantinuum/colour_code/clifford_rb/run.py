@@ -5,7 +5,7 @@
 # This source code and the accompanying materials are made available under     #
 # the terms of the Apache License 2.0 which accompanies this distribution.     #
 # ============================================================================ #
-"""Two-qubit colour-code randomized benchmarking from Figure 5.
+"""Gate-only two-qubit colour-code randomized benchmarking using Figure 5 sequences.
 
 Ali Lavasani et al., “Quantum error correction well below the color code
 threshold” (2026). https://arxiv.org/abs/2610.24077
@@ -70,10 +70,6 @@ def benchmark(gates: list[int], clifford_ends: list[int]) -> tuple[bool, bool]:
         for j in range(start, clifford_ends[i]):
             apply_native(q, gates[j])
         start = clifford_ends[i]
-        # Extract after every seven sampled Cliffords, then measure immediately
-        # after the final recovery Clifford.
-        if (i + 1) % 7 == 0 and i + 1 < len(clifford_ends):
-            cudaq.idle(q[0], q[1])
     return mz(q[0]), mz(q[1])
 
 

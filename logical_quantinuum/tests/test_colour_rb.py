@@ -72,9 +72,8 @@ def test_composed_dem_matches_full_clifford_propagation(d):
     assert derived == pytest.approx(direct, rel=1e-12, abs=1e-16)
 
 
-@pytest.mark.parametrize("length,rounds", [(1, 0), (69, 9), (139, 19),
-                                           (209, 29)])
-def test_signed_clifford_recovery_and_extraction_count(length, rounds):
+@pytest.mark.parametrize("length", [1, 69, 139, 209])
+def test_signed_clifford_recovery(length):
     rng = np.random.default_rng(24077)
     swap = stim.Tableau.from_named_gate("SWAP")
     native = ("H 0", "H 1", "S 0", "S 1", "CX 0 1", "CX 1 0", "X 0", "X 1",
@@ -103,11 +102,10 @@ def test_signed_clifford_recovery_and_extraction_count(length, rounds):
                                   device=device)
             calls = encoded.definitions[encoded.root.symbol].calls()
             extract = next(g for g in gadgets if g.implements == cql.std.idle)
-            assert calls.count(extract.name) == 2 * rounds
+            assert extract.name not in calls
             layers = cql.analysis.selected_gadget_layers(encoded, gadgets)
             assert len(layers[0]) == len(layers[-1]) == 2
-            assert sum(layer.count(extract) for layer in layers) == 2 * rounds
-            if rounds:
-                with pytest.raises(ValueError, match="missing selected gadget"):
-                    cql.analysis.selected_gadget_layers(
-                        encoded, [g for g in gadgets if g is not extract])
+            with pytest.raises(ValueError, match="missing selected gadget"):
+                cql.analysis.selected_gadget_layers(
+                    encoded,
+                    [g for g in gadgets if g.implements != cql.std.measure_z])

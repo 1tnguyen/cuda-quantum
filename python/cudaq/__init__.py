@@ -502,16 +502,6 @@ def to_bools(handles):
     raise RuntimeError(_KERNEL_ONLY_ERROR_MESSAGE.format("cudaq.to_bools"))
 
 
-def idle(qubit, *qubits):
-    """Mark one shared logical memory round on the supplied qubits in a kernel.
-
-    A Logical target applies the selected memory gadget on each distinct patch
-    and can submit the patches' syndrome records together at the end of the
-    round. Ordinary execution treats the round as an identity.
-    """
-    raise RuntimeError(_KERNEL_ONLY_ERROR_MESSAGE.format("cudaq.idle"))
-
-
 def detector(*measurements):
     """Define a detector over one or more measurement results.
 

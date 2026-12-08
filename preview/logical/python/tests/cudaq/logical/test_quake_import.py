@@ -171,23 +171,6 @@ def test_live_module_import_preserves_source_without_reparsing(monkeypatch):
                                  }
 
 
-def test_idle_rounds_survive_logical_import_only():
-
-    @cudaq.kernel
-    def kernel() -> bool:
-        q = cudaq.qubit()
-        x(q)
-        cudaq.idle(q)
-        cudaq.idle(q)
-        return mz(q)
-
-    logical = cql.compiler.import_quake(
-        cudaq.compile(kernel, target=cql.targets.estimator))
-    assert logical.to_mlir().count("qlx.idle") == 2
-    assert "quake.idle" not in str(cudaq.compile(kernel).mlir_module)
-    assert list(cudaq.run(kernel, shots_count=4)) == [True] * 4
-
-
 def test_import_measurement_parity_keeps_operands_and_tuple_order():
 
     @cudaq.kernel
@@ -204,46 +187,6 @@ def test_import_measurement_parity_keeps_operands_and_tuple_order():
     parity, = (op for op in ops if op.operation.name == "qlx.xor")
     assert list(ops[-1].operands) == [parity.operands[1], parity.result]
     assert parity.operands[0] != parity.operands[1]
-
-
-def test_shared_idle_threads_both_qubits_through_one_round():
-
-    @cudaq.kernel
-    def kernel() -> tuple[bool, bool]:
-        q = cudaq.qvector(2)
-        x(q[1])
-        cudaq.idle(q[0], q[1])
-        return mz(q[0]), mz(q[1])
-
-    logical = cql.compiler.import_quake(
-        cudaq.compile(kernel, target=cql.targets.estimator))
-    program = logical.definitions[logical.root.symbol].op
-    idle, = (op for op in program.regions[0].blocks[0].operations
-             if op.operation.name == "qlx.idle")
-    assert len(idle.operands) == 3  # Both qubits and the round count.
-    assert len(idle.results) == 2
-    assert "quake.idle" not in str(cudaq.compile(kernel).mlir_module)
-    assert all(
-        tuple(bits) == (False, True)
-        for bits in cudaq.run(kernel, shots_count=4))
-
-
-def test_adjoint_reverses_idle_with_its_neighboring_gate():
-
-    @cudaq.kernel
-    def gates(q: cudaq.qubit):
-        cudaq.idle(q)
-        x(q)
-
-    @cudaq.kernel
-    def kernel() -> bool:
-        q = cudaq.qubit()
-        cudaq.adjoint(gates, q)
-        return mz(q)
-
-    p0 = cql.compiler.import_quake(
-        cudaq.compile(kernel, target=cql.targets.estimator)).to_mlir()
-    assert p0.index("qlx.action<x>") < p0.index("qlx.idle")
 
 
 @pytest.mark.parametrize("live_module", [False, True])

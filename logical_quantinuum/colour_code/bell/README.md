@@ -36,7 +36,7 @@ python3 -m logical_quantinuum.colour_code.bell.study --distance 5 --shots 60000 
 
 This example accepts `--selene [PORT]` to use the standalone loopback Helios mock. For a smoke test use `--shots 1 --p 0`. See the server launch command in `../README.md`.
 
-`--shots` is per setting. Each distance runs four product-state gate probes and three independent Bell settings. The Bell kernel and all probes use the same two-block QEC definition in `../device.py`, gadget DEM composition, in-shot decoder, and CX noise strength as RB. The gate study uses the zero-round Bell circuit, which ends before the RB protocol's first syndrome-extraction round (one every seven random Cliffords). Bell-flag preparation and destructive readout still supply detector records. There is no postselection.
+`--shots` is per setting. Each distance runs four product-state gate probes and three independent Bell settings. The Bell kernel and all probes use the same two-block QEC definition in `../device.py`, gadget DEM composition, in-shot decoder, and CX noise strength as RB. The gate study uses the zero-round Bell circuit. Bell-flag preparation and destructive readout still supply detector records. There is no postselection.
 
 ## From the gates to a prediction
 

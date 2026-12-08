@@ -5,7 +5,7 @@
 # This source code and the accompanying materials are made available under     #
 # the terms of the Apache License 2.0 which accompanies this distribution.     #
 # ============================================================================ #
-"""A decoded measurement controls a logical gate and a syndrome round."""
+"""A decoded measurement controls a logical gate."""
 import argparse
 from collections import Counter
 from pathlib import Path
@@ -25,14 +25,13 @@ from ..execution import (configured_decoder, experiment_target,
 
 @cudaq.kernel
 def conditional_round() -> tuple[bool, bool, bool]:
-    """Apply CX and extract when the decoded bit is one. Otherwise apply H."""
+    """Apply CX when the decoded bit is one. Otherwise apply H."""
     q = cudaq.qvector(3)
     h(q[0])
     x(q[1])
     decision = mz(q[0])
     if decision:
         x.ctrl(q[1], q[2])
-        cudaq.idle(q[2])
     else:
         h(q[1])
     return decision, mz(q[1]), mz(q[2])

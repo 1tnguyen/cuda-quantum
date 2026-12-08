@@ -39,9 +39,6 @@ def benchmark(instructions: list[int]):
             x.ctrl(q[0], q[1])
         elif op == 5:
             x.ctrl(q[1], q[0])
-        else:
-            cudaq.idle(q[1])
-            cudaq.idle(q[0])
     mz(q)
 
 
@@ -53,8 +50,9 @@ def sequence(length, rng, cliffords):
     for g in gates:
         total = total.then(g)
     gates.append(total.inverse())
-    instructions = []
+    sequence = []
     for gate in gates:
+        instructions = []
         for inst in gate.to_circuit():
             targets = [q.value for q in inst.targets_copy()]
             if inst.name in ("H", "S"):
@@ -64,8 +62,8 @@ def sequence(length, rng, cliffords):
                 instructions.extend(4 + q for q in targets[::2])
             else:
                 raise ValueError(inst)
-        instructions.append(6)
-    return instructions
+        sequence.append(instructions)
+    return sequence
 
 
 def fit_clifford_error(rows):

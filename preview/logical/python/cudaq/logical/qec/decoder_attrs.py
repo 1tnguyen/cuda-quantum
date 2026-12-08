@@ -26,9 +26,6 @@ def decoder_attributes(decoder, context):
         attributes["decoder_num_observables"] = mlir_ir.IntegerAttr.get(
             mlir_ir.IntegerType.get_signless(64, context=context),
             decoder.num_observables)
-    for field in ("reset", "submit", "correction"):
-        attributes["decoder_" + field] = mlir_ir.FlatSymbolRefAttr.get(
-            getattr(decoder, field), context=context)
     return attributes
 
 

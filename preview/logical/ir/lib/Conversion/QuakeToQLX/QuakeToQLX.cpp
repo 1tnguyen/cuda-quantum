@@ -1094,26 +1094,6 @@ private:
           ++state.nextAllocation;
           return success();
         })
-        .Case<cudaq::quake::IdleOp>([&](auto idle) -> LogicalResult {
-          SmallVector<Value> owners;
-          for (Value target : idle.getTargets()) {
-            Value owner = state.wireOwners.lookup(target);
-            if (!owner)
-              return idle.emitOpError(
-                  "uses a wire with no live P0 qubit value");
-            owners.push_back(owner);
-          }
-          auto one = arith::ConstantIndexOp::create(builder, idle.getLoc(), 1);
-          auto workload =
-              qlx::IdleOp::create(builder, idle.getLoc(),
-                                  ValueRange(owners).getTypes(), owners, one);
-          for (Value target : idle.getTargets())
-            state.wireOwners.erase(target);
-          for (auto [wire, result] :
-               llvm::zip(idle.getWires(), workload.getResults()))
-            state.wireOwners[wire] = result;
-          return success();
-        })
         .Case<cudaq::quake::HOp, cudaq::quake::SOp, cudaq::quake::TOp,
               cudaq::quake::XOp, cudaq::quake::YOp, cudaq::quake::ZOp>(
             [&](auto gate) -> LogicalResult {

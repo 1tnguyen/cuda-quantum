@@ -58,9 +58,6 @@ def main(args):
     n = args.qubits
     # The shared decoder returns one corrected measurement per terminal patch.
     decoder = cql.qec.DecoderSpec('ghz_decoder',
-                                  reset='reset_decoder_ui64',
-                                  submit='enqueue_syndromes_ui64',
-                                  correction='get_corrections_ui64',
                                   num_observables=n)
     memory = surface.interleaved_nz_definitions(args.distance, decoder=decoder)
     results = run_decoded(ghz, (n, args.basis == 'X'),

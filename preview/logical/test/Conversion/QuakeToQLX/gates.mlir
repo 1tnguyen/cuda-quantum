@@ -86,21 +86,6 @@ module {
 
 // -----
 
-func.func @__nvqpp__mlirgen__memory_round() attributes {"cudaq-entrypoint", "cudaq-kernel"} {
-  %q = quake.null_wire
-  %out = quake.idle %q : (!quake.wire) -> !quake.wire
-  quake.sink %out : !quake.wire
-  return
-}
-
-// CHECK-LABEL: qlx.program @memory_round
-// CHECK: %[[Q:.*]] = qlx.prepare "zero"
-// CHECK: %[[ONE:.*]] = arith.constant 1 : index
-// CHECK: %[[OUT:.*]] = qlx.idle %[[Q]] rounds %[[ONE]]
-// CHECK: qlx.discard %[[OUT]]
-
-// -----
-
 func.func @__nvqpp__mlirgen__prepare_plus() attributes {"cudaq-entrypoint", "cudaq-kernel"} {
   %a = quake.null_wire
   %b = quake.null_wire
@@ -112,6 +97,7 @@ func.func @__nvqpp__mlirgen__prepare_plus() attributes {"cudaq-entrypoint", "cud
   return
 }
 
+// CHECK-LABEL: qlx.program @prepare_plus
 // PREP-LABEL: qlx.program @prepare_plus
 // PREP: %[[PLUS:.*]] = qlx.prepare "plus" {allocation = 0
 // PREP-NEXT: %[[ZERO:.*]] = qlx.prepare "zero" {allocation = 1

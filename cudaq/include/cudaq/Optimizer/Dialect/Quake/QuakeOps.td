@@ -1159,19 +1159,6 @@ def quake_FromControlOp : QuakeOp<"from_ctrl", [Pure]> {
   }];
 }
 
-def quake_IdleOp : QuakeOp<"idle", [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
-  let summary = "Mark one shared round of logical memory on the target qubits.";
-  let description = [{
-    Logical lowering implements this marker with the device's memory gadget.
-    For ordinary execution it leaves the qubit unchanged and takes no time.
-    Each value-semantics target threads a wire. Reference targets have no results.
-  }];
-  let arguments = (ins Variadic<AnyTypeOf<[RefType, WireType]>>:$targets);
-  let results = (outs Variadic<WireType>:$wires);
-  let hasVerifier = 1;
-  let assemblyFormat = "$targets `:` functional-type(operands, results) attr-dict";
-}
-
 //===----------------------------------------------------------------------===//
 // Reset
 //===----------------------------------------------------------------------===//

@@ -62,17 +62,12 @@ def lookup(bare=False):
     return words
 
 
-def schedule_cliffords(operations, fabric, syndrome_round, *, bare=False):
-    t = stim.Tableau(2)
-    for action, slots in operations:
-        if action != "idle":
+def schedule_cliffords(cliffords, fabric, syndrome_round, *, bare=False):
+    for operations in cliffords:
+        t = stim.Tableau(2)
+        for action, slots in operations:
             gate = "S_DAG" if action == "sdg" else action.upper()
             t.append(stim.Tableau.from_named_gate(gate), slots)
-            continue
-        if slots == (1,):
-            continue
-        if slots != (0,):
-            raise ValueError("expected one Clifford boundary on slot zero")
         path, implemented = lookup(bare)[key(t)]
         c = Schedule()
         for name in path:
@@ -92,6 +87,3 @@ def schedule_cliffords(operations, fabric, syndrome_round, *, bare=False):
                     for q in row:
                         c.gate(op, q)
         fabric.add(c)
-        t = stim.Tableau(2)
-    if t != stim.Tableau(2):
-        raise ValueError("unclosed Clifford at end of kernel")

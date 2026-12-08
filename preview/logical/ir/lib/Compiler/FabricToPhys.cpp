@@ -3369,6 +3369,10 @@ private:
     Operation *physical = createGeneric(
         builder, conditional.getLoc(), "cflow.if", *predicate, resultTypes,
         {builder.getNamedAttr("event_id", nextEvent("if"))}, 2);
+    // Keep the source protocol's decisions distinguishable from feedback
+    // internal to the selected physical gadget.
+    if (conditional->getParentOfType<qlx::fabric::ProtocolOp>() == root)
+      physical->setAttr("logical_decision", builder.getUnitAttr());
     for (auto [source, target] :
          llvm::zip(conditional->getRegions(), physical->getRegions())) {
       Block *block = new Block();

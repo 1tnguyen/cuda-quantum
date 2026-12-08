@@ -28,13 +28,17 @@ import cudaq_edem as edem
 import cudaq_qec as qec
 
 
-@cudaq.kernel
-def memory(rounds: int) -> tuple[bool, bool]:
-    q = cudaq.qvector(2)
-    h(q)
-    for _ in range(rounds):
-        cudaq.idle(q[0])  # One extraction round on the shared encoded block.
-    return mx(q[0]), mx(q[1])
+def memory(rounds: int):
+
+    @cql.program(name="memory")
+    def store() -> tuple[bool, bool]:
+        first = cql.prepare_plus()
+        second = cql.prepare_plus()
+        for _ in range(rounds):
+            first = cql.idle(first, rounds=1)
+        return cql.measure_x(first), cql.measure_x(second)
+
+    return cql.compile(store)
 
 
 def run_memory(distance, rounds, shots, p, seed, directory=None):
@@ -42,14 +46,9 @@ def run_memory(distance, rounds, shots, p, seed, directory=None):
         raise ValueError("expected distance 3 or 6")
     if rounds < 1 or shots < 1 or not 0 <= p <= .75:
         raise ValueError("expected positive rounds and shots, 0 <= p <= .75")
-    # 1. Compile the application kernel for the shared two-logical Helix block.
+    # 1. Place the P0 memory program on the shared two-logical Helix block.
     device, gadgets = memory_device(distance)
-    target = cql.targets.Target.from_device("helix_memory", device)
-    target.compile_target.stages[0].ir_output_profile.unroll_loops = "all"
-    logical = cql.compiler.import_quake(cudaq.compile(memory,
-                                                      rounds,
-                                                      target=target),
-                                        fold_preparation_h=True)
+    logical = memory(rounds)
     encoded = cql.compile(logical,
                           pipeline=cql.compiler.pipelines.qec(),
                           device=device)
@@ -87,7 +86,6 @@ def run_memory(distance, rounds, shots, p, seed, directory=None):
         (directory / "physical.mlir").write_text(physical.to_mlir())
         (directory / "decoder.yaml").write_text(config.to_yaml_str(200))
     cudaq.set_target("stim")
-    qec.qecrt.load_quantinuum_realtime_decoding()
     cudaq.set_random_seed(seed)
     shot_noise = cudaq.NoiseModel()
     if p:
@@ -122,10 +120,7 @@ def memory_device(distance):
     """Bind the Helix preparation, extraction and readout circuits to one block."""
     decoders = tuple(
         cql.qec.DecoderSpec(f"logical_{i}",
-                            session_id=i,
-                            reset="reset_decoder_ui64",
-                            submit="enqueue_syndromes_ui64",
-                            correction="get_corrections_ui64")
+                            session_id=i)
         for i in range(2))
     code, gadgets = memory_gadgets(distance, decoders)
     architecture = cql.devices.QECArchitecture("helix_memory",

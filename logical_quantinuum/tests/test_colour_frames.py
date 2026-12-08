@@ -8,27 +8,24 @@
 """Compare the executed round's detector and logical fault signatures with its DEM."""
 from itertools import count
 
-import numpy as np
 import pytest
 import stim
+import yaml
 
-import cudaq
 import cudaq.logical as cql
 import cudaq_edem as edem
 from logical_quantinuum.colour_code.architecture import _gadget_edem
-from logical_quantinuum.colour_code.clifford_rb.cliffords import sequence
-from logical_quantinuum.colour_code.clifford_rb.run import benchmark
 from logical_quantinuum.colour_code.device import colour_device
 from logical_quantinuum.colour_code.frames import lower_extraction_frames
 from logical_quantinuum.colour_code.gadgets import lattice
 from logical_quantinuum.colour_code.memory.run import memory, Y_BASIS
-from logical_quantinuum.gadget_network import measurement_maps
+from logical_quantinuum.gadget_network import decoder_configuration, measurement_maps
 
 
 def executed_circuit(module, noise):
-    """Read the physical wire SSA and the packed bits actually enqueued to CUDA-QX."""
+    """Read the physical wire SSA and the measurement handles actually enqueued to CUDA-QX."""
     circuit = stim.Circuit()
-    carriers, bits, words, constants = {}, {}, {}, {}
+    carriers, bits, slots, buffers = {}, {}, {}, {}
     indices = count()
     submitted = []
     entry, = (op for op in module.body.operations
@@ -76,23 +73,19 @@ def executed_circuit(module, noise):
             # Track physical-record parities. A decoder-corrected output is
             # outside the Clifford circuit used to predict syndrome records.
             bits[op.result] = bits[args[0]] ^ bits[args[1]]
-        elif name == "arith.constant":
-            constants[op.result] = op.attributes["value"].value
-        elif name == "arith.extui":
-            words[op.result] = {0: bits[args[0]]}
-        elif name == "arith.shli":
-            words[op.result] = {
-                k + constants[args[1]]: v for k, v in words[args[0]].items()
-            }
-        elif name == "arith.ori":
-            left = words.get(args[0], {})
-            right = words[args[1]]
-            assert left.keys().isdisjoint(right)
-            words[op.result] = left | right
-        elif name == "cc.device_call" and op.attributes[
-                "callee"].value == "enqueue_syndromes_ui64":
-            word = words[args[2]]
-            submitted.extend(word[k] for k in range(constants[args[1]]))
+        elif name == "cc.compute_ptr" and str(
+                op.result.type) == "!cc.ptr<!quake.measure>":
+            index, = op.attributes["rawConstantIndices"]
+            slots[op.result] = (args[0], index)
+        elif name == "cc.store" and args[1] in slots:
+            buffer, index = slots[args[1]]
+            buffers.setdefault(buffer, {})[index] = bits[args[0]]
+        elif name == "func.call" and op.attributes[
+                "callee"].value == "cudaq_qec.enqueue_syndromes":
+            buffer, length = args[1].owner.operands
+            submitted.extend(
+                buffers[buffer][i]
+                for i in range(length.owner.attributes["value"].value))
     return circuit, submitted
 
 
@@ -102,15 +95,19 @@ def executed_circuit(module, noise):
                                                       (3, 2, True)])
 def test_executed_frames_match_gadget_fault_model(distance, blocks, detailed):
     device, gadgets = colour_device(distance, blocks=blocks)
-    target = cql.targets.Target.from_device("colour_frames_test", device)
-    target.compile_target.stages[0].ir_output_profile.unroll_loops = "all"
     if blocks == 2:
-        gates, ends = sequence(21, np.random.default_rng(24077))
-        kernel, args = benchmark, (gates, ends)
+
+        @cql.program
+        def paired_memory() -> tuple[bool, bool]:
+            a, b = cql.prepare_zero(), cql.prepare_zero()
+            for _ in range(3):
+                a, b = cql.cx(a, b)
+                a, b = cql.idle((a, b), rounds=1)
+            return cql.measure_z(a), cql.measure_z(b)
+
+        logical = cql.compile(paired_memory)
     else:
-        kernel, args = memory, (3, Y_BASIS, True)
-    logical = cql.compiler.import_quake(
-        cudaq.compile(kernel, *args, target=target))
+        logical = memory(3, Y_BASIS, True)
     encoded = cql.compile(logical,
                           pipeline=cql.compiler.pipelines.qec(),
                           device=device)
@@ -127,22 +124,18 @@ def test_executed_frames_match_gadget_fault_model(distance, blocks, detailed):
         entry, = (op for op in module.body.operations
                   if "cudaq-entrypoint" in op.attributes)
         measured = 0
-        packet_positions, read_positions = [], []
+        packet_positions = []
         for view in entry.regions[0].blocks[0].operations:
             op = view.operation
             if op.name == "quake.mz":
                 measured += 1
-            elif op.name == "quake.discriminate":
-                read_positions.append(measured)
-            elif op.name == "cc.device_call" and op.attributes[
-                    "callee"].value == "enqueue_syndromes_ui64":
+            elif op.name == "func.call" and op.attributes[
+                    "callee"].value == "cudaq_qec.enqueue_syndromes":
                 packet_positions.append(measured)
         for i in range(3):
             last_measurement = 12 + (i + 1) * 12
             assert packet_positions[4 + 4 * i:8 +
                                     4 * i] == [last_measurement] * 4
-            assert read_positions[12 + 12 * i:24 +
-                                  12 * i] == [last_measurement] * 12
     noise = (cql.compiler.StandardDepolarizingNoise(
         after_clifford_depolarization=.0002,
         after_two_qubit_depolarization=.001,
@@ -150,7 +143,8 @@ def test_executed_frames_match_gadget_fault_model(distance, blocks, detailed):
         after_reset_flip_probability=.0003) if detailed else
              cql.compiler.IndependentCXDepolarizingNoise(probability=.001))
     circuit, submitted = executed_circuit(module, noise)
-    assert len(submitted) == circuit.num_measurements
+    assert submitted == [{i} for i in range(circuit.num_measurements)]
+    frame_map = framed.measurement_map()
     # Over three orientations every original data ion reaches an ancilla
     # measurement. Exclude both preparation and destructive data readout.
     faces, rotation, _, _ = lattice(distance)
@@ -164,24 +158,36 @@ def test_executed_frames_match_gadget_fault_model(distance, blocks, detailed):
     for patch in range(blocks):
         first = patch * patch_size
         assert set(range(first, first + n)).issubset(middle)
-    detectors, observables, width = measurement_maps(layers, used)
+    _, observables, width = measurement_maps(layers, used)
+    models = {g: _gadget_edem(g, distance, noise) for g in used}
+    composed = cql.analysis.compose_gadget_layers(layers, models)
+    config = decoder_configuration(layers,
+                                   used,
+                                   composed,
+                                   measurement_map=frame_map)
+    decoder, = yaml.safe_load(config)["decoders"]
 
     def records(rows, offset=0):
         support = set()
         for i in rows:
-            support ^= submitted[i + offset]
+            mask = frame_map[i + offset]
+            support ^= {j for j in range(mask.bit_length()) if mask & (1 << j)}
         return [
             stim.target_rec(i - circuit.num_measurements)
             for i in sorted(support)
         ]
 
-    for row in detectors:
-        circuit.append("DETECTOR", records(row))
+    row = []
+    for event in decoder["D_sparse"]:
+        if event == -1:
+            circuit.append("DETECTOR", row)
+            row = []
+        else:
+            row.append(stim.target_rec(event - circuit.num_measurements))
+    assert not row
     for i, row in enumerate(observables):
         circuit.append("OBSERVABLE_INCLUDE", records(row,
                                                      len(submitted) - width), i)
-    models = {g: _gadget_edem(g, distance, noise) for g in used}
-    composed = cql.analysis.compose_gadget_layers(layers, models)
     independent, _ = edem.coalesce_dem_columns(
         edem.factorize_dem(edem.project_DEM(composed)))
 

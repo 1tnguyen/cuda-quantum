@@ -1,6 +1,6 @@
 # Colour-code experiments
 
-The memory and two-qubit Clifford randomized benchmarking examples implement experiments in *Quantum error correction well below the color code threshold*. The Bell example prepares an entangled pair on the same stack, with a separate gate-error study. The teleportation example adds decoded feed-forward between three patches. These experiments start from a CUDA-Q kernel, compose their detector error model from the selected CUDA-Q Logical gadgets and return CUDA-QX-decoded measurements inside each shot. [Paper](https://arxiv.org/html/2610.24077v1)
+The memory and gate-only randomized benchmarking examples use protocols from *Quantum error correction well below the color code threshold*. The Bell example prepares an entangled pair on the same stack, with a separate gate-error study. The teleportation example adds decoded feed-forward between three patches. Memory starts at Logical P0. The gate experiments start from CUDA-Q kernels. They compose their detector error model from the selected CUDA-Q Logical gadgets and return CUDA-QX-decoded measurements inside each shot. [Paper](https://arxiv.org/html/2610.24077v1)
 
 | Experiment | Kernel | Measurement |
 | --- | --- | --- |
@@ -8,9 +8,9 @@ The memory and two-qubit Clifford randomized benchmarking examples implement exp
 | Two-qubit Clifford RB, Figure 5 | `clifford_rb/run.py` | Apply random Cliffords and their recovery to two qubits. Fit error per Clifford for bare qubits and distances 3 and 5. |
 | Bell preparation | `bell/run.py` | Plot the four decoded Z outcomes and the ZZ parity failure rate. The optional `bell/study.py` compares its measured infidelity with gate probes and RB. |
 | State teleportation | `teleport/run.py` | Compare bare and encoded receiver errors and Bell outcomes for all six Pauli eigenstates. |
-| Conditional syndrome extraction | `feedback/run.py` | A decoded measurement selects CX and an extraction round or H on a live patch. Print the three decoded bits. |
+| Conditional gates | `feedback/run.py` | A decoded measurement selects CX or H on a live patch. Print the three decoded bits. |
 
-`gadgets.py` defines the triangular CSS code, Bell-flag preparation, SWAP-superdense syndrome extraction, transversal Clifford gates and destructive readout. Its Figure 1b schedule specifies the physical CX, the data–ancilla role exchange and the measurement-controlled X frame. The gadget DEM uses their coherent Clifford equivalents. Before execution, `frames.py` lowers each selected extraction to wire relabeling and classical XORs on the kernel’s measurement bits. CUDA-QX receives these corrected records during the shot. `device.py` binds those gadgets to the required number of patches and supplies the shared noise and decoder settings.
+`gadgets.py` defines the triangular CSS code, Bell-flag preparation, SWAP-superdense syndrome extraction, transversal Clifford gates and destructive readout. Its Figure 1b schedule specifies the physical CX, the data–ancilla role exchange and the measurement-controlled X frame. The gadget DEM uses their coherent Clifford equivalents. For each extraction, `frames.py` relabels the carriers and derives the Pauli frame from raw measurement events. The kernel submits those events to CUDA-QX. The decoder’s measurement-to-detector map includes the frame XORs, and the kernel applies the same frame to logical readout parities. `device.py` binds those gadgets to the required number of patches and supplies the shared noise and decoder settings.
 
 ## Configure and run a kernel
 
@@ -35,7 +35,7 @@ Kernel arguments supplied to `configure_decoder` are specialized during lowering
 
 `setup.config` contains the CUDA-QX configuration and `setup.readout_plan` shows the session boundaries and earlier bits used in each measurement frame. The architecture selects the gadgets once for a compiled kernel and composes their EDEMs. Logical derives prefix decisions from uses of measured bits in the kernel and lowers the corresponding record submissions, getters, and frame corrections. For finite measurement-controlled branches it composes every executed gadget on each path, including conditional Pauli gates and syndrome extraction. Equivalent projected configurations share a decoder ID. For these kernels `setup.readout_plan` maps branch histories to their session boundaries. The lowered kernel uses the decoded predicates to select its physical gates and decoder configuration inside the shot.
 
-`feedback/run.py` gives a three-patch example independent of teleportation. A decoded Z measurement selects either a logical CX followed by one extraction round or a logical H. The diagrams trace how the gadgets, DEMs, and decoder sessions connect during one shot. [Conditional feedback walkthrough](feedback/README.md)
+`feedback/run.py` gives a three-patch example independent of teleportation. A decoded Z measurement selects either a logical CX or a logical H. The diagrams trace how the gadgets, DEMs, and decoder sessions connect during one shot. [Conditional feedback walkthrough](feedback/README.md)
 
 Run the ideal example from the repository root.
 

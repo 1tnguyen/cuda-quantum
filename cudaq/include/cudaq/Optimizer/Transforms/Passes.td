@@ -790,10 +790,6 @@ def EraseNopCalls : Pass<"erase-nop-calls"> {
   }];
 }
 
-def EraseIdle : Pass<"erase-idle"> {
-  let summary = "Remove logical memory markers for ordinary execution.";
-}
-
 def EraseQEC : Pass<"erase-qec"> {
   let summary = "Erase QEC detector and observable operations.";
   let description = [{

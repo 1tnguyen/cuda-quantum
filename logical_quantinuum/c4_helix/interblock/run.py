@@ -23,7 +23,6 @@ def repeated_map():
     q = cudaq.qvector(3)
     for i in range(6):
         x.ctrl(q[0], q[1])
-        cudaq.idle(q[0])
     mz(q)
 
 
@@ -33,8 +32,6 @@ def repeated_transversal():
     for i in range(6):
         x.ctrl(q[0], q[2])
         x.ctrl(q[1], q[3])
-        cudaq.idle(q[1])
-        cudaq.idle(q[0])
     mz(q)
 
 

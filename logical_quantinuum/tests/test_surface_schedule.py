@@ -26,22 +26,6 @@ def parallel_pairs():
     mx(q)
 
 
-@cudaq.kernel
-def idle_layer():
-    q = cudaq.qvector(2)
-    cudaq.idle(q[0])
-    mz(q)
-
-
-def test_idle_and_spectator_extract_once_without_an_extra_boundary():
-    memory = surface.interleaved_nz_definitions(3)
-    extraction = ((memory.syndrome_extraction,),) * 2
-    assert surface_layers(idle_layer, (),
-                          memory) == (((memory.prepare_zero,),) * 2, extraction,
-                                      extraction,
-                                      ((memory.measure_z_data,),) * 2)
-
-
 def test_bell_uses_native_plus_and_one_extraction_after_each_layer():
     memory = surface.interleaved_nz_definitions(3)
     sec = (memory.syndrome_extraction,)
@@ -65,9 +49,6 @@ def test_parallel_gates_share_a_boundary_and_spectators_extract():
 
 def test_patchwork_executes_the_same_seams_and_records_as_the_model():
     decoder = cql.qec.DecoderSpec('test_decoder',
-                                  reset='reset_decoder_ui64',
-                                  submit='enqueue_syndromes_ui64',
-                                  correction='get_corrections_ui64',
                                   num_observables=3)
     memory = surface.interleaved_nz_definitions(3, decoder=decoder)
     seams = tuple(
@@ -91,3 +72,43 @@ def test_patchwork_executes_the_same_seams_and_records_as_the_model():
         for row in record_layers(layers)
         for gadget in row
         if gadget is not None)
+
+
+def test_memory_links_decoder_kernels_for_active_target():
+    from logical_quantinuum.memory_experiment import memory, memory_device
+
+    device = memory_device(9, decoder=cql.qec.DecoderSpec("memory"))
+    physical = cql.compile(memory(3),
+                           device=device,
+                           pipeline=cql.compiler.pipelines.physical())
+
+    def packets():
+        module = physical.to_quake()
+        entry, = (op for op in module.body.operations
+                  if "cudaq-entrypoint" in op.attributes)
+        sizes = []
+        for view in entry.regions[0].blocks[0].operations:
+            op = view.operation
+            if op.name == "func.call" and op.attributes[
+                    "callee"].value == "cudaq_qec.enqueue_syndromes":
+                seq = op.operands[1]
+                assert str(seq.type) == "!cc.sequence<!quake.measure>"
+                sizes.append(
+                    seq.owner.operands[1].owner.attributes["value"].value)
+        return sizes, str(module)
+
+    try:
+        cudaq.set_target("stim")
+        simulation, module = packets()
+        assert "simulation_enqueue_syndromes" in module
+        assert max(simulation) > 64
+        cudaq.set_target("quantinuum", emulate=True, machine="Helios-1SC")
+        quantinuum, module = packets()
+        assert "enqueue_syndromes_ui64" in module
+        assert quantinuum == [
+            min(64, size - start)
+            for size in simulation
+            for start in range(0, size, 64)
+        ]
+    finally:
+        cudaq.reset_target()

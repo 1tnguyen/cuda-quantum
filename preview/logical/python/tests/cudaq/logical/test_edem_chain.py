@@ -163,3 +163,29 @@ def test_gadget_layers_pass_the_correct_code_on_each_spectator_wire():
         cql.analysis.compose_gadget_layers([(None, d3.prepare_zero)], models)
     with pytest.raises(ValueError, match="closed"):
         cql.analysis.compose_gadget_layers([first], models)
+
+
+def test_joint_measurement_preserves_data_and_consumes_ancilla():
+    recipe = surface.definitions(3)
+    zz = recipe.wsc_measurement(cql.types.Z(0) @ cql.types.Z(1), rounds=1)
+    prepare_aux = cql.gadgets.prepare_zero(zz.auxiliary_code)
+
+    @cql.protocol
+    def joint() -> tuple[bool, bool, bool]:
+        a = recipe.prepare_zero(
+            cql.ops.allocate_patch(recipe.code, region="compute"))
+        b = recipe.prepare_zero(
+            cql.ops.allocate_patch(recipe.code, region="compute"))
+        aux = prepare_aux(
+            cql.ops.allocate_patch(zz.auxiliary_code, region="scratch"))
+        a, b, parity = zz.realization(a, b, aux, analysis=zz.analysis)
+        return parity, recipe.measure_z(a), recipe.measure_z(b)
+
+    gadgets = (recipe.prepare_zero, prepare_aux, zz.realization,
+               recipe.measure_z)
+    layers, plan = cql.analysis.selected_readout_plan(cql.compile(joint),
+                                                      gadgets)
+    assert layers == ((recipe.prepare_zero, recipe.prepare_zero, prepare_aux),
+                      (zz.realization,), (recipe.measure_z,
+                                          None), (recipe.measure_z,))
+    assert plan == cql.analysis.ReadoutPlan((3,), ((), (), ()))

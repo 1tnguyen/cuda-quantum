@@ -8,6 +8,7 @@
 from importlib import import_module
 
 from .build import Build, EvidenceRecord, SynthesisSummary
+from .kernel import bind_decoder, compile_kernel, DecodedKernel
 from .link_check import (
     LinkageError,
     check_linkage,
@@ -116,6 +117,9 @@ __all__ = [
     "CompilationContext",
     "ExperimentBundle",
     "compile_many",
+    "compile_kernel",
+    "bind_decoder",
+    "DecodedKernel",
     "PassSpec",
     "Pipeline",
     "compile",

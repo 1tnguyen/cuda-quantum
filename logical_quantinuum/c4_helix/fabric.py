@@ -19,12 +19,19 @@ from ..surface_experiment import surface_device
 
 
 def source_ops(kernel, args):
-    target = cql.targets.clifford_t_target()
-    target.compile_target.stages[0].ir_output_profile.unroll_loops = "all"
-    program = cql.compiler.import_quake(cudaq.compile(kernel,
-                                                      *args,
-                                                      target=target),
-                                        fold_preparation_h=False)
+    if isinstance(kernel, cql.compiler.Build):
+        if args:
+            raise ValueError("a P0 build has no kernel arguments")
+        program = kernel
+    else:
+        target = cql.targets.clifford_t_target()
+        target.compile_target.stages[0].ir_output_profile.unroll_loops = "all"
+        # Keep repeated experimental gates, including pairs of identical CXs.
+        program = cql.compiler.import_quake(cudaq.compile(kernel,
+                                                          *args,
+                                                          target=target,
+                                                          optimization_level=0),
+                                            fold_preparation_h=False)
     blocks = program.definitions[program.root.symbol].op.regions[0].blocks
     if len(blocks) != 1:
         raise ValueError("expected a specialized straight-line logical kernel")
@@ -34,10 +41,13 @@ def source_ops(kernel, args):
     for view in block.operations:
         op = view.operation
         if op.name == "qlx.prepare":
-            if op.attributes["state"].value != "zero":
+            state = op.attributes["state"].value
+            if state not in ("zero", "plus"):
                 raise ValueError(str(op))
             wire[op.result] = count
             yield "prepare", (count,)
+            if state == "plus":
+                yield "h", (count,)
             count += 1
         elif op.name in ("qlx.apply", "qlx.idle"):
             if op.name == "qlx.idle":

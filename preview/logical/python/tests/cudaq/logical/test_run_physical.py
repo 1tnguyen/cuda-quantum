@@ -352,6 +352,24 @@ def test_imported_kernel_matches_ordinary_run():
     assert set(map(tuple, physical)) == {(False, False), (True, True)}
 
 
+def test_compile_kernel_uses_the_device_measurement_for_feedback():
+
+    @cudaq.kernel
+    def feed_forward() -> tuple[bool, bool]:
+        q = cudaq.qvector(2)
+        h(q[0])
+        bit = mz(q[0])
+        if bit:
+            x(q[1])
+        return bit, mz(q[1])
+
+    build = cql.compiler.compile_kernel(feed_forward, device=DEVICE)
+    quake = str(build.to_quake())
+    assert "cc.if" in quake and "cc.device_call" not in quake
+    results = cudaq.run(build, shots_count=RANDOM_SHOTS)
+    assert set(map(tuple, results)) == {(False, False), (True, True)}
+
+
 def test_imported_kernel_keeps_result_order():
     expected = (True, False, True)
     assert cudaq.run(reordered_bits, shots_count=SHOTS) == [expected] * SHOTS
@@ -936,6 +954,7 @@ class QuakeSource:
 
 
 def test_report_whole_shot_acceptance(target):
+
     @cql.protocol
     def selections(keep: bool, reject: bool) -> bool:
         cql.postselect(keep, expected=True)
@@ -948,26 +967,30 @@ def test_report_whole_shot_acceptance(target):
     kernel = build.postselected_kernel()
     for keep in (False, True):
         for reject in (False, True):
-            assert cudaq.run(kernel, keep, reject, shots_count=1) == [
-                [reject, keep and not reject]
-            ]
+            assert cudaq.run(kernel, keep, reject,
+                             shots_count=1) == [[reject, keep and not reject]]
 
     assert cudaq.run(cql.compile(x_then_mz).postselected_kernel(),
                      shots_count=1) == [[True, True]]
 
 
 def test_conditional_selection_requires_an_explicit_result(target):
+
     @cql.protocol
     def conditional_select(branch: bool, keep: bool) -> bool:
+
         def selected(value):
             cql.postselect(value, expected=True)
             return (value,)
 
-        result, = cql.ops.cond(branch, carries=(keep,), then=selected,
+        result, = cql.ops.cond(branch,
+                               carries=(keep,),
+                               then=selected,
                                else_=lambda value: (value,))
         return result
 
-    with pytest.raises(RuntimeError, match="unconditional selection predicates"):
+    with pytest.raises(RuntimeError,
+                       match="unconditional selection predicates"):
         physical_build(conditional_select).postselected_kernel()
 
 

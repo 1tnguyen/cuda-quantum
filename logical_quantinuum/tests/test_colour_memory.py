@@ -9,7 +9,6 @@
 import pytest
 import stim
 
-import cudaq
 import cudaq.logical as cql
 import cudaq_edem as edem
 from logical_quantinuum.colour_code.device import colour_device
@@ -18,10 +17,7 @@ from logical_quantinuum.colour_code.memory.run import BASIS_INDEX, memory, memor
 
 def memory_layers(rounds, basis, minus):
     device, gadgets = colour_device(7, blocks=1)
-    target = cql.targets.Target.from_device("memory_test", device)
-    target.compile_target.stages[0].ir_output_profile.unroll_loops = "all"
-    logical = cql.compiler.import_quake(
-        cudaq.compile(memory, rounds, BASIS_INDEX[basis], minus, target=target))
+    logical = memory(rounds, BASIS_INDEX[basis], minus)
     encoded = cql.compile(logical,
                           pipeline=cql.compiler.pipelines.qec(),
                           device=device)

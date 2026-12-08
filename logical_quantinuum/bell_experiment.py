@@ -47,9 +47,6 @@ def bell() -> tuple[bool, bool]:
 
 def main(args):
     decoder = cql.qec.DecoderSpec('bell_decoder',
-                                  reset='reset_decoder_ui64',
-                                  submit='enqueue_syndromes_ui64',
-                                  correction='get_corrections_ui64',
                                   num_observables=2)
     memory = surface.interleaved_nz_definitions(args.distance, decoder=decoder)
     results = run_decoded(bell, (), memory, args.p, args.shots)

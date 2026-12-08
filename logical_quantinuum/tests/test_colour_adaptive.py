@@ -5,7 +5,7 @@
 # This source code and the accompanying materials are made available under     #
 # the terms of the Apache License 2.0 which accompanies this distribution.     #
 # ============================================================================ #
-"""In-shot decoder routing for conditional gates and syndrome extraction."""
+"""In-shot decoder routing for conditional gates."""
 import cudaq
 import numpy as np
 import yaml
@@ -24,28 +24,25 @@ def successive_rounds() -> tuple[bool, bool, bool]:
     h(q[1])
     a = mz(q[0])
     if a:
-        cudaq.idle(q[1])
+        x(q[1])
     b = mz(q[1])
     if b:
         x(q[2])
-        cudaq.idle(q[2])
     return a, b, mz(q[2])
 
 
-def test_conditional_cx_fault_and_extraction():
+def test_conditional_cx_fault():
     cudaq.set_target("stim")
     setup = configure_decoder(conditional_round,
                               architecture=ColourCode(3, 3),
                               noise_model=decoder_noise(.001))
-    path_ids = {history: ids for history, _, ids in setup.kernel.paths}
+    path_ids = setup.session_ids
     skipped, taken = path_ids[(False,)], path_ids[(True,)]
     assert skipped[0] == taken[0]
     assert skipped[1] != taken[1]
     graph = yaml.safe_load(setup.config)
     decoders = {d["id"]: d for d in graph["decoders"]}
-    # The two banks of three face checks are present only after extraction.
-    assert decoders[
-        taken[1]]["syndrome_size"] == decoders[skipped[1]]["syndrome_size"] + 6
+    assert decoders[taken[1]]["syndrome_size"] == decoders[skipped[1]]["syndrome_size"]
 
     # Force XX after one physical CX between the two encoded data blocks.
     # The skipped arm never executes that gate.
@@ -75,7 +72,7 @@ def test_conditional_cx_fault_and_extraction():
     assert np.array_equal(raw_target[~decision], target[~decision])
 
 
-def test_successive_extraction():
+def test_successive_feedback():
     cudaq.set_target("stim")
     setup = configure_decoder(successive_rounds,
                               architecture=ColourCode(3, 3),
@@ -88,15 +85,14 @@ def test_successive_extraction():
     assert all(bit == b for _, b, bit in results)
 
 
-def test_prefix_correction_selects_the_physical_extraction_arm():
+def test_prefix_correction_selects_the_physical_gate():
 
     @cudaq.kernel
     def feedback_on_zero() -> tuple[bool, bool]:
         q = cudaq.qvector(2)
         decision = mz(q[0])
         if decision:
-            x(q[1])
-            cudaq.idle(q[1])
+            h(q[1])
         return decision, mz(q[1])
 
     cudaq.set_target("stim")
@@ -110,12 +106,44 @@ def test_prefix_correction_selects_the_physical_extraction_arm():
         cudaq.set_random_seed(24077)
         graph = yaml.safe_load(setup.config)
         if not correct_prefix:
-            prefix_id = setup.kernel.paths[0][2][0]
+            prefix_id = next(iter(setup.session_ids.values()))[0]
             prefix = next(d for d in graph["decoders"] if d["id"] == prefix_id)
             prefix["O_sparse"] = [-1]
         with configured_decoder(yaml.safe_dump(graph)):
             rows = cudaq.run(setup.kernel, noise_model=noise, shots_count=32)
         # The exact same injected readout error either gets corrected before
         # branching, or switches both the physical gate and its decoder path.
-        bit = not correct_prefix
-        assert len(rows) == 32 and set(map(tuple, rows)) == {(bit, bit)}
+        assert len(rows) == 32
+        expected = {(False, False)} if correct_prefix else {(True, False), (True, True)}
+        assert set(map(tuple, rows)) == expected
+
+
+def test_conditional_gates_with_fixed_physical_wires():
+    """Gate-only arms retain their physical layout and select the matching decoder."""
+    import cudaq.logical as cql
+    from functools import partial
+    from logical_quantinuum.gadget_network import (decoder_configuration,
+                                                   merge_decoder_configurations)
+
+    cudaq.set_target("stim")
+    device, gadgets = ColourCode(3, 3).device_and_gadgets
+    encoded = cql.compiler.compile_kernel(conditional_round,
+                                          device=device,
+                                          pipeline=cql.compiler.pipelines.qec())
+    setup = cql.compiler.bind_decoder(
+        encoded,
+        gadgets,
+        gadget_model=partial(cql.analysis.edem_from_gadget,
+                             noise=decoder_noise(.001)),
+        configure_model=partial(decoder_configuration, canonical_columns=True),
+        merge_configurations=merge_decoder_configurations)
+    taken = setup.session_ids[(True,)]
+    skipped = setup.session_ids[(False,)]
+    assert taken[0] == skipped[0] and taken[1] != skipped[1]
+    module = setup.kernel.to_quake()
+    assert str(module).count("logical_decision") == 1
+    cudaq.set_random_seed(24077)
+    with configured_decoder(setup.config):
+        rows = cudaq.run(setup.kernel, shots_count=64)
+    assert set(map(tuple, rows)) == {(False, False, False),
+                                     (False, True, False), (True, True, True)}

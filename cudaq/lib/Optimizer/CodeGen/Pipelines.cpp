@@ -216,7 +216,6 @@ static void
 createTargetCodegenPipeline(OpPassManager &pm,
                             const TargetCodegenPipelineOptions &options,
                             cudaq::opt::CodegenMode mode) {
-  pm.addPass(cudaq::opt::createEraseIdle());
   auto tgt = StringRef(options.target).split(':').first;
   bool fullQIR = tgt == "qir" || tgt == "qir-full";
   // QIR without a profile can't lower borrowed wires, so swap them for null
@@ -339,7 +338,6 @@ void cudaq::opt::addKernelBuilderJITPrepPipeline(OpPassManager &pm) {
 
 void cudaq::opt::addKernelBuilderJITLoweringPipeline(
     OpPassManager &pm, bool combineQuantumAllocations) {
-  pm.addPass(createEraseIdle());
   addLowerToCFG(pm);
   if (combineQuantumAllocations)
     pm.addNestedPass<func::FuncOp>(createCombineQuantumAllocations());
@@ -352,7 +350,6 @@ void cudaq::opt::addKernelBuilderJITLoweringPipeline(
 
 void cudaq::opt::createPipelineTransformsForPythonToOpenQASM(
     OpPassManager &pm) {
-  pm.addPass(createEraseIdle());
   pm.addNestedPass<func::FuncOp>(
       cudaq::opt::createEraseCompilerGeneratedEvince());
   pm.addPass(createLambdaLifting());
@@ -390,7 +387,6 @@ void cudaq::opt::createPipelineTransformsForPythonToOpenQASM(
 }
 
 void cudaq::opt::addPipelineTranslateToOpenQASM(PassManager &pm) {
-  pm.addPass(createEraseIdle());
   pm.addNestedPass<func::FuncOp>(
       cudaq::opt::createEraseCompilerGeneratedEvince());
   pm.addNestedPass<func::FuncOp>(createClassicalMemToReg());
@@ -405,7 +401,6 @@ void cudaq::opt::addPipelineTranslateToOpenQASM(PassManager &pm) {
 }
 
 void cudaq::opt::addPipelineTranslateToIQMJson(PassManager &pm) {
-  pm.addPass(createEraseIdle());
   pm.addNestedPass<func::FuncOp>(
       cudaq::opt::createEraseCompilerGeneratedEvince());
   pm.addNestedPass<func::FuncOp>(createExpandMeasurementsPass());

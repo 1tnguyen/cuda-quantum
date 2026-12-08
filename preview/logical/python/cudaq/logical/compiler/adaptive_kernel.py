@@ -25,21 +25,22 @@ def _attributes(op):
     return tuple((k, op.attributes[k]) for k in op.attributes)
 
 
-def _trace(module, sessions, reset, submit, getter):
+def _trace(module, sessions):
     """Deliver each whole-shot decoder its record prefix at its first read.
 
-    Packed words remain SSA values until this path is selected. No packets
+    Measurement sequences remain SSA values until this path is selected. No packets
     from a skipped arm can reach the selected decoder.
     """
     block = _entry(module).regions[0].blocks[0]
+    from .decoder_kernels import RESET, SUBMIT, KERNELS
     pending = {}
     for view in list(block.operations):
         op = view.operation
-        if op.name != "cc.device_call":
+        if op.name != "func.call":
             continue
         callee = op.attributes["callee"].value
-        if callee not in (reset, submit, getter):
-            raise ValueError(f"unknown device call {callee} in a whole-shot decoder path")
+        if callee not in KERNELS:
+            continue
         original_id = op.operands[0].owner.attributes["value"].value
         with ir.InsertionPoint(op), op.location:
             ty = op.operands[0].type
@@ -49,7 +50,7 @@ def _trace(module, sessions, reset, submit, getter):
                 attributes={
                     "value": ir.IntegerAttr.get(ty, sessions[original_id])
                 }).result
-        if callee in (reset, submit):
+        if callee in (RESET, SUBMIT):
             pending.setdefault(original_id, []).append(op)
         else:
             for packet in pending.pop(original_id, ()):
@@ -61,11 +62,16 @@ def _trace(module, sessions, reset, submit, getter):
     events = [v.operation for v in block.operations if not _pure(v.operation)]
     # The return ABI belongs to the entry point. In particular, remote QIR
     # records fixed tuple elements at the outer return, after the control join.
-    last_quantum = max(i for i, op in enumerate(events)
-                       if op.name.startswith("quake.") or op.name == "cc.if")
-    packing = [
-        op for op in events[last_quantum + 1:] if op.name != "cc.device_call"
-    ]
+    ret = events[-1]
+    if ret.name != "func.return":
+        raise ValueError("expected a physical kernel return")
+    if len(ret.operands) == 1 and str(
+            ret.operands[0].type) == "!cc.sequence<i1>":
+        # The return buffer is allocated after the final result is resolved.
+        start = max(i for i, op in enumerate(events) if op.name == "cc.alloca")
+        packing = events[start:]
+    else:
+        packing = [ret]
     # PhysToQuake returns a scalar i1 directly, or writes each tuple bit into
     # a fixed-size buffer. Keep each slot, even if two slots use the same bit.
     stores = [op for op in packing if op.name == "cc.store"]
@@ -177,7 +183,7 @@ def _join(cursors, depth, result_types, terminator, expressions):
                     "physical decision count differs from the logical plan")
             finish(operands, first.location)
             return
-        if first.name == "cc.if":
+        if first.name == "cc.if" and "logical_decision" in first.attributes:
             carried = [v.type for v in operands[1:]]
             branch = ir.Operation.create("cc.if",
                                          results=[*result_types, *carried],
@@ -191,13 +197,15 @@ def _join(cursors, depth, result_types, terminator, expressions):
                 selected = []
                 for cursor, op in zip(cursors, ops, strict=True):
                     if depth >= len(cursor.history):
-                        raise ValueError("physical kernel has an unplanned decision")
+                        raise ValueError(
+                            "physical kernel has an unplanned decision")
                     if cursor.history[depth] == taken:
                         cursor.values.update(
                             zip(op.results, arm.arguments, strict=True))
                         selected.append(cursor)
                 if not selected:
-                    raise ValueError("decoder paths must cover both arms of each decision")
+                    raise ValueError(
+                        "decoder paths must cover both arms of each decision")
                 with ir.InsertionPoint(arm):
                     _join(selected, depth + 1, result_types, "cc.continue",
                           dict(expressions))
@@ -221,9 +229,6 @@ def _join(cursors, depth, result_types, terminator, expressions):
 class AdaptiveKernel:
     """A native CUDA-Q runnable assembled from bounded, whole-shot decoder paths."""
     paths: tuple
-    reset: str
-    submit: str
-    getter: str
 
     def to_quake(self):
         """Rejoin the physical paths as in-shot CUDA-Q conditionals."""
@@ -243,8 +248,7 @@ class AdaptiveKernel:
             for (history, _, ids), original in zip(modules,
                                                    originals,
                                                    strict=True):
-                events, packing, exports = _trace(original, ids, self.reset,
-                                                  self.submit, self.getter)
+                events, packing, exports = _trace(original, ids)
                 cursors.append(_Cursor(history, events, {}, packing, exports))
             block = _entry(module).regions[0].blocks[0]
             result_types = [v.type for v in cursors[0].exports]

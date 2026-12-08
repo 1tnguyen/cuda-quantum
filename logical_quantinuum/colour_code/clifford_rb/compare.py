@@ -151,7 +151,7 @@ def measure_sequences(run, args, counts, shots):
                          circuit=circuit,
                          shots=shots,
                          failures=failed,
-                         extraction_rounds=length // 7 if distance > 1 else 0,
+                         extraction_rounds=0,
                          p=args.p,
                          seed=args.seed)),
                       flush=True)

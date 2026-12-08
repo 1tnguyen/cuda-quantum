@@ -12,8 +12,9 @@ import numpy as np
 import pytest
 import yaml
 
-from logical_quantinuum.colour_code.architecture import (ColourCode, configure_decoder,
-                                                       decoder_noise)
+from logical_quantinuum.colour_code.architecture import (ColourCode,
+                                                         configure_decoder,
+                                                         decoder_noise)
 from logical_quantinuum.colour_code.execution import configured_decoder
 from logical_quantinuum.colour_code.teleport import run
 
@@ -81,7 +82,6 @@ def test_successive_decisions_share_z_gadget_and_propagate_committed_frame():
         q = cudaq.qvector(3)
         h(q[0])
         a = mz(q[0])
-        cudaq.idle(q[1])
         if a:
             x(q[1])
         b = mz(q[1])
@@ -90,7 +90,8 @@ def test_successive_decisions_share_z_gadget_and_propagate_committed_frame():
         return a, b, mz(q[2])
 
     cudaq.set_target("stim")
-    setup = configure_decoder(copy_twice, architecture=ColourCode(3, blocks=3),
+    setup = configure_decoder(copy_twice,
+                              architecture=ColourCode(3, blocks=3),
                               noise_model=decoder_noise(0.))
     assert len(setup.readout_plan) == 4
     for plan in setup.readout_plan.values():
@@ -106,7 +107,8 @@ def test_same_architecture_can_run_a_smaller_terminal_kernel():
     from logical_quantinuum.colour_code.bell.run import bell
 
     cudaq.set_target("stim")
-    setup = configure_decoder(bell, architecture=ColourCode(3, blocks=3),
+    setup = configure_decoder(bell,
+                              architecture=ColourCode(3, blocks=3),
                               noise_model=decoder_noise(0.))
     assert setup.readout_plan.session_ends == (2,)
     with configured_decoder(setup.config):
@@ -126,7 +128,7 @@ def test_noisy_physical_paulis_split_receiver_sessions():
                               False,
                               architecture=ColourCode(3, 3),
                               noise_model=noise)
-    ids = {history: sessions for history, _, sessions in setup.kernel.paths}
+    ids = setup.session_ids
     assert len({prefix for prefix, _ in ids.values()}) == 1
     assert len({receiver for _, receiver in ids.values()}) == 3
     assert ids[False, True] == ids[True, False]

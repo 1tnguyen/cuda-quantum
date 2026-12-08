@@ -200,7 +200,6 @@ def shot_noise(p):
 
 @contextmanager
 def configured_decoder(config):
-    qec.qecrt.load_quantinuum_realtime_decoding()
     try:
         if qec.configure_decoders_from_str(config) != 0:
             raise RuntimeError("CUDA-QX decoder configuration failed")

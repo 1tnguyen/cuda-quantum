@@ -98,7 +98,8 @@ def _pauli_branch(op):
             if (gate.name not in ("quake.x", "quake.y", "quake.z") or
                     len(gate.operands) != 1 or len(gate.results) != 1 or
                     gate.operands[0] not in wires):
-                raise ValueError("extraction frame requires a wire-preserving Pauli branch")
+                raise ValueError(
+                    "extraction frame requires a wire-preserving Pauli branch")
             wires[wires.index(gate.operands[0])] = gate.result
         else:
             raise ValueError("Pauli branch did not yield its live wires")
@@ -167,22 +168,21 @@ def _round_edits(gates, faces, rotation, expected, size):
 
 
 def _corrected_read(op, correction, raw):
-    """Read a measurement and fold the incoming X-frame parity into its bit."""
-    if not correction:
-        return op.result
+    """Discriminate the raw events needed for a frame-corrected Boolean."""
     with ir.InsertionPoint(op), op.location:
         value = ir.Operation.create("quake.discriminate",
                                     results=[op.result.type],
                                     operands=list(op.operands)).result
-        raw_value = value
         while correction:
             low = correction & -correction
+            bit = ir.Operation.create("quake.discriminate",
+                                      results=[value.type],
+                                      operands=[raw[low]]).result
             value = ir.Operation.create("arith.xori",
                                         results=[value.type],
-                                        operands=[value, raw[low]]).result
+                                        operands=[value, bit]).result
             correction ^= low
     op.result.replace_all_uses_with(value)
-    return raw_value
 
 
 def _lower(module, distance, expected):
@@ -212,9 +212,9 @@ def _lower(module, distance, expected):
                 wires[q] = op.results[i]
             continue
         if name == "discriminate":
-            bit, correction = measurements[op.operands[0]]
-            raw[bit] = _corrected_read(op, correction, raw)
+            _, correction = measurements[op.operands[0]]
             if correction:
+                _corrected_read(op, correction, raw)
                 erase.append(op)
             continue
         action, pairs = edits.get(index, (None, ()))
@@ -227,6 +227,7 @@ def _lower(module, distance, expected):
             if name == "mz":
                 bit = 1 << len(measurements)
                 measurements[op.results[0]] = (bit, x[a])
+                raw[bit] = op.results[0]
                 wires[a] = op.results[1]
             elif name != "sink":
                 for q, result in zip(qs, op.results, strict=True):
@@ -258,7 +259,7 @@ def _lower(module, distance, expected):
     for op in reversed(erase):
         op.erase()
     module.operation.verify()
-    return module
+    return tuple(bit ^ frame for bit, frame in measurements.values())
 
 
 @dataclass(frozen=True)
@@ -272,7 +273,38 @@ class _FramedCircuit:
         """Produce the physical CUDA-Q kernel consumed by cudaq.run on any target."""
         module = self.physical.to_quake()
         with module.context:
+            _lower(module, self.distance, self.rounds)
+        return module
+
+    def measurement_map(self):
+        """Return each modeled record as a parity mask over raw events."""
+        module = self.physical.to_quake()
+        with module.context:
             return _lower(module, self.distance, self.rounds)
+
+
+def requires_path_layout(encoded, gadgets):
+    """A conditional extraction can permute the carriers on just one path.
+
+    Conditional Pauli gates preserve the software extraction frame. Other
+    conditional operations can change its basis or its carrier assignment.
+    """
+    actions = {g.name: g.implements for g in gadgets}
+    root = encoded.definitions[encoded.root.symbol].op
+    has_round = has_conditional_transform = False
+
+    def visit(view):
+        nonlocal has_round, has_conditional_transform
+        op = view.operation
+        if op.name == "fabric.call":
+            action = actions[op.attributes["callee"].value]
+            has_round |= action == std.idle
+            if op.parent != root and action not in (std.x, std.z):
+                has_conditional_transform = True
+        return ir.WalkResult.ADVANCE
+
+    root.walk(visit)
+    return has_round and has_conditional_transform
 
 
 def lower_extraction_frames(physical, distance, layers):
@@ -280,7 +312,8 @@ def lower_extraction_frames(physical, distance, layers):
 
     The composed gadget DEM uses coherent Clifford equivalents. Execution
     exchanges the physical carrier associated with each role and XORs frame
-    corrections into measurements before submission to the realtime decoder.
+    corrections into classical readouts. The decoder receives raw events. Its
+    measurement map includes the same frame parities.
     """
     rounds = [0] * len(layers[0])
     live = list(range(len(rounds)))
@@ -296,6 +329,8 @@ def lower_extraction_frames(physical, distance, layers):
                 following.extend(patches)
             lane += width
         if lane != len(live):
-            raise ValueError("inconsistent patch count in colour-code gadget layers")
+            raise ValueError(
+                "inconsistent patch count in colour-code gadget layers")
         live = following
-    return _FramedCircuit(physical, distance, tuple(rounds)) if any(rounds) else physical
+    return _FramedCircuit(physical, distance,
+                          tuple(rounds)) if any(rounds) else physical

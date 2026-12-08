@@ -7,38 +7,14 @@
 # ============================================================================ #
 """Lower CUDA-Q kernels and derive CUDA-QX decoder configurations for the colour code."""
 from dataclasses import dataclass, replace
-from functools import cached_property
+from functools import cached_property, partial
 
 import cudaq
 import cudaq.logical as cql
-from cudaq.logical.compiler.adaptive_kernel import AdaptiveKernel
-from cudaq.logical.analysis.paths import selected_paths
-from cudaq.logical.analysis.readout import PathDependentReadout
-
 from ..gadget_network import decoder_configuration, merge_decoder_configurations
 from ..helios import HELIOS_DECODER_NOISE
-from .device import (DECODER_GET, DECODER_RESET, DECODER_SUBMIT, ENTANGLER_P,
-                     RELAY_BP, colour_device)
-from .frames import extraction_noise_sites, lower_extraction_frames
-
-
-@dataclass(frozen=True)
-class _PlannedKernel:
-    physical: object
-    plan: cql.analysis.ReadoutPlan
-
-    def to_quake(self):
-        """Bind record routing and frame reconstruction before target lowering."""
-        return self.physical.to_quake(readout_plan=self.plan)
-
-
-@dataclass(frozen=True)
-class DecoderSetup:
-    """Physical CUDA-Q kernel, CUDA-QX configuration, and their common readout plan."""
-    kernel: object
-    config: str
-    readout_plan: cql.analysis.ReadoutPlan | dict[tuple[bool, ...],
-                                                  cql.analysis.ReadoutPlan]
+from .device import ENTANGLER_P, RELAY_BP, colour_device
+from .frames import extraction_noise_sites, lower_extraction_frames, requires_path_layout
 
 
 def decoder_noise(p):
@@ -91,80 +67,37 @@ class ColourCode:
 
 
 def configure_decoder(kernel, *arguments, architecture, noise_model):
-    """Lower the specialized kernel and derive its decoder from the same gadgets."""
+    """Lower a kernel or P0 build and derive its decoder from the selected gadgets."""
     device, gadgets = architecture.device_and_gadgets
-    target = cql.targets.Target.from_device("colour_code", device)
-    target.compile_target.support_conditionals_on_measure_results = True
-    # Materialize repeated gadget occurrences for the record and fault maps.
-    target.compile_target.stages[0].ir_output_profile.unroll_loops = "all"
-    logical = cql.compiler.import_quake(
-        cudaq.compile(kernel, *arguments, target=target, optimization_level=0))
-    encoded = cql.compile(logical,
-                          device=device,
-                          pipeline=cql.compiler.pipelines.qec())
-    try:
-        layers, plan = cql.analysis.selected_readout_plan(encoded, gadgets)
-    except PathDependentReadout:
-        return _configure_paths(encoded, architecture, noise_model)
-    return _configure_layers(encoded, architecture, noise_model, layers, plan,
-                             {})
-
-
-def _configure_paths(encoded, architecture, noise):
-    """Preconfigure path-specific decoder models for a single adaptive CUDA-Q shot."""
-    _, gadgets = architecture.device_and_gadgets
-    histories, setups, models = [], [], {}
-    for history, flat in selected_paths(encoded):
-        layers, plan = cql.analysis.selected_readout_plan(encoded,
-                                                          gadgets,
-                                                          history=history)
-        histories.append(history)
-        setups.append(
-            _configure_layers(flat,
-                              architecture,
-                              noise,
-                              layers,
-                              plan,
-                              models,
-                              canonical_columns=True))
-    config, session_ids = merge_decoder_configurations(
-        setup.config for setup in setups)
-    paths = tuple((history, setup.kernel, ids) for history, setup, ids in zip(
-        histories, setups, session_ids, strict=True))
-    plans = {
-        history: setup.readout_plan
-        for history, setup in zip(histories, setups, strict=True)
-    }
-    return DecoderSetup(
-        AdaptiveKernel(paths, DECODER_RESET, DECODER_SUBMIT, DECODER_GET),
-        config, plans)
-
-
-def _configure_layers(encoded,
-                      architecture,
-                      noise_model,
-                      layers,
-                      plan,
-                      models,
-                      *,
-                      canonical_columns=False):
-    device, _ = architecture.device_and_gadgets
-    used = tuple(
-        dict.fromkeys(g for layer in layers for g in layer if g is not None))
-    for gadget in used:
-        if gadget not in models:
-            models[gadget] = _gadget_edem(gadget, architecture.distance,
-                                          noise_model)
-    composed = cql.analysis.compose_gadget_layers(layers, models)
-    config = decoder_configuration(layers,
-                                   used,
-                                   composed,
-                                   inner=RELAY_BP,
-                                   readout_plan=plan,
-                                   canonical_columns=canonical_columns)
-    physical = cql.compile(encoded,
-                           device=device,
-                           pipeline=cql.compiler.pipelines.physical())
-    runnable = lower_extraction_frames(_PlannedKernel(physical, plan),
-                                       architecture.distance, layers)
-    return DecoderSetup(runnable, config, plan)
+    if isinstance(kernel, cql.compiler.Build):
+        if arguments:
+            raise ValueError(
+                "a compiled logical program takes no kernel arguments")
+        encoded = cql.compile(kernel,
+                              device=device,
+                              pipeline=cql.compiler.pipelines.qec())
+    else:
+        encoded = cql.compiler.compile_kernel(
+            kernel,
+            *arguments,
+            device=device,
+            pipeline=cql.compiler.pipelines.qec())
+    selected = set(encoded.definitions[encoded.root.symbol].calls())
+    has_extraction = any(
+        g.name in selected and g.implements == cql.std.idle for g in gadgets)
+    return cql.compiler.bind_decoder(
+        encoded,
+        gadgets,
+        gadget_model=partial(_gadget_edem,
+                             distance=architecture.distance,
+                             noise=noise_model),
+        configure_model=partial(decoder_configuration,
+                                inner=RELAY_BP,
+                                canonical_columns=True),
+        merge_configurations=merge_decoder_configurations,
+        specialize_physical=requires_path_layout(encoded, gadgets),
+        measurement_map=(lambda runnable: runnable.measurement_map()
+                         if hasattr(runnable, "measurement_map") else None)
+        if has_extraction else None,
+        finalize_kernel=lambda runnable, layers: lower_extraction_frames(
+            runnable, architecture.distance, layers))

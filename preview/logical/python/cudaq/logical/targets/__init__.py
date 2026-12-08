@@ -568,7 +568,6 @@ class Target(CustomTarget):
         target.preserve_loops = True
         target.noise_support = NoiseSupport.unsupported
         target.erase_qec = False
-        target.preserve_idle = True
         target.support_resource_counts = False
         target.support_conditionals_on_measure_results = False
         return target

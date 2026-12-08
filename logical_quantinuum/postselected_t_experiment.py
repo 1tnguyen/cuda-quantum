@@ -44,9 +44,6 @@ else:
 CODE = cql.codes.Steane
 
 DECODER = cql.qec.DecoderSpec("factory_and_data",
-                              reset="reset_decoder_ui64",
-                              submit="enqueue_syndromes_ui64",
-                              correction="get_corrections_ui64",
                               num_observables=5)
 
 
@@ -238,7 +235,6 @@ def decoder_configuration():
 
 @contextmanager
 def configured_decoder():
-    qec.qecrt.load_quantinuum_realtime_decoding()
     try:
         if qec.configure_decoders_from_str(decoder_configuration()) != 0:
             raise RuntimeError(

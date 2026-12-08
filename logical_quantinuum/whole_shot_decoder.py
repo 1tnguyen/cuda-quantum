@@ -5,7 +5,7 @@
 # This source code and the accompanying materials are made available under     #
 # the terms of the Apache License 2.0 which accompanies this distribution.     #
 # ============================================================================ #
-"""Configure whole-shot observable corrections from one stream of packed measurement bits."""
+"""Configure whole-shot observable corrections from one ordered stream of measurement events."""
 import json
 
 import cudaq_qec as qec
@@ -18,7 +18,7 @@ def decoder_yaml(*,
                  detectors,
                  inner,
                  probabilities=None):
-    """Decode one fixed measurement stream into a packed observable flip mask."""
+    """Decode one fixed measurement stream into one correction bit per observable."""
     priors = "" if probabilities is None else f"error_rate_vec: {probabilities}"
     return f"""
 decoders:

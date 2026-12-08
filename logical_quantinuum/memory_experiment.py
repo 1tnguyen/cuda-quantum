@@ -5,10 +5,10 @@
 # This source code and the accompanying materials are made available under     #
 # the terms of the Apache License 2.0 which accompanies this distribution.     #
 # ============================================================================ #
-"""Surface-code memory from a CUDA-Q kernel with explicit idle rounds.
+"""Surface-code memory from a P0 logical program with explicit storage rounds.
 
-Logical imports the Quake kernel and lowers it on the same device for both
-error-model construction and execution.
+Logical lowers the program on the same device for error-model construction
+and execution.
 CUDA-QX configures nv-qldpc from the model and corrects each shot in the kernel.
 All generated artifacts default to build/logical-memory.
 """
@@ -43,7 +43,7 @@ def memory_device(distance, *, decoder=None):
     Analysis and execution receive this same device. Consequently their
     independent P2 lowerings select the same circuits. Analysis follows the
     selected calls and uses their attached detector contracts to derive the
-    error model. The device supplies implementations; the P0 kernel
+    error model. The device supplies implementations; the P0 program
     supplies their order and repetition count.
 
     This is a compilation resource model for the local example. Selecting the
@@ -167,13 +167,17 @@ def parse_args(argv=None):
     return args
 
 
-@cudaq.kernel
-def memory(num_rounds: int) -> bool:
-    q = cudaq.qubit()
-    # Preparation and readout each include one extraction round.
-    for _ in range(num_rounds - 2):
-        cudaq.idle(q)
-    return mz(q)
+def memory(num_rounds: int):
+
+    @cql.program(name="memory")
+    def store() -> bool:
+        q = cql.prepare_zero()
+        # Preparation and readout each include one extraction round.
+        for _ in range(num_rounds - 2):
+            q = cql.idle(q, rounds=1)
+        return cql.measure_z(q)
+
+    return cql.compile(store)
 
 
 if __name__ == "__main__":
@@ -183,16 +187,9 @@ if __name__ == "__main__":
     # cc.device_call IR is used locally and on Quantinuum; CUDA-Q owns the
     # target-specific lowering. Decoder choice and configuration stay here.
     decoder = cql.qec.DecoderSpec("memory_decoder",
-                                  reset="reset_decoder_ui64",
-                                  submit="enqueue_syndromes_ui64",
-                                  correction="get_corrections_ui64",
                                   session_id=0)
     device = memory_device(args.distance, decoder=decoder)
-    # Unroll the specialized loop so the DEM sees every extraction in shot order.
-    target = cql.targets.Target.from_device("surface_memory", device)
-    target.compile_target.stages[0].ir_output_profile.unroll_loops = "all"
-    logical = cql.compiler.import_quake(
-        cudaq.compile(memory, args.num_rounds, target=target))
+    logical = memory(args.num_rounds)
     p2 = cql.compile(logical,
                      pipeline=cql.compiler.pipelines.qec(),
                      device=device)
@@ -240,9 +237,6 @@ if __name__ == "__main__":
                          **remote_options)
     else:
         cudaq.set_target("stim")
-    # Load CUDA-QX's existing packed-uint64 callbacks, also used by local
-    # execution. Their local implementation forwards to the configured server.
-    qec.qecrt.load_quantinuum_realtime_decoding()
     cudaq.set_random_seed(args.seed)
     shot_noise = cudaq.NoiseModel()
     if not args.noiseless:

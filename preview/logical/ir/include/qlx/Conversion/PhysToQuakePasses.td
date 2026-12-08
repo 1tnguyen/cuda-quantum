@@ -53,16 +53,15 @@ def PhysToQuake : Pass<"phys-to-quake", "mlir::ModuleOp"> {
         in the module. The Phys graph verifier resolves actions the same way.
       - `phys.condition`, `phys.xor`, and `phys.all_false` become `i1` logic.
         A measurement stays a `!quake.measure` until a Boolean is needed.
-      - `phys.submit_syndrome` and `phys.decode_bit` use explicitly bound
-        packed-record decoder callbacks through `cc.device_call`. Each named
-        decoder is reset once at entry. Records are packed in operand order
-        in batches of at most 64 bits, with tag
-        zero. reset(session) starts each shot, submit(session, count, bits, tag)
-        appends records, and correction(session, width, 0) returns one packed
-        mask of up to 64 observable flips per session. The kernel combines the
-        flips with its own raw measurement parities in observable order.
-        The application supplies callbacks and decoder configuration; target-
-        specific call lowering is owned by CUDA-Q. Windowed and erasure decoding are rejected.
+      - `phys.submit_syndrome` and `phys.decode_bit` emit calls to the
+        CUDA-QX QPU kernels reset_decoder, enqueue_syndromes and get_corrections.
+        Each shot starts by resetting its bound decoder sessions. Submission
+        passes raw measurement handles in operand order with tag zero. Readout
+        combines the returned Boolean corrections with the gadget's measurement
+        parities in observable order. Build.to_quake links the registered kernel
+        definitions for the active target. The application supplies the decoder
+        configuration, including the mapping from raw events to detectors.
+        Windowed and erasure decoding are rejected.
       - `phys.delay`, `phys.barrier`, `phys.move`, and `event.fence` emit
         nothing and forward their states.
       - `arith` operations are cloned. A record operand becomes its `i1`, so
@@ -95,6 +94,8 @@ def PhysToQuake : Pass<"phys-to-quake", "mlir::ModuleOp"> {
   let options = [
     Option<"entry", "entry", "std::string", /*default=*/"\"\"",
            "Symbol of the phys.graph to translate">,
+    Option<"decoderVectorLimit", "decoder-vector-limit", "unsigned", "0",
+           "Maximum entries per decoder kernel call (zero for unbounded)">,
     Option<"reportAcceptance", "report-acceptance", "bool", "false",
            "Append the conjunction of unconditional event.selection predicates "
            "as a shot acceptance bit and execute the entire graph">

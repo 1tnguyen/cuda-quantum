@@ -173,10 +173,14 @@ static FailureOr<SmallVector<Value>> emitBuiltinGate(OpBuilder &builder,
 
 namespace {
 
-/// External callbacks implementing the packed-record decoder interface.
+// These declarations have the public CUDA-QX kernel signatures. Their bodies
+// are supplied by the target's registered device-kernel library.
+constexpr StringLiteral resetDecoder = "cudaq_qec.reset_decoder";
+constexpr StringLiteral submitSyndromes = "cudaq_qec.enqueue_syndromes";
+constexpr StringLiteral getCorrections = "cudaq_qec.get_corrections";
+
 struct DecoderBinding {
   int64_t session = 0;
-  StringAttr reset, submit, getter;
   uint64_t numObservables = 1;
   bool operator==(const DecoderBinding &) const = default;
 };
@@ -189,9 +193,10 @@ struct DecoderBinding {
 class GraphLowering {
 public:
   GraphLowering(ModuleOp module, qlx::phys::GraphOp graph,
-                bool reportAcceptance)
+                bool reportAcceptance, unsigned decoderVectorLimit)
       : module(module), graph(graph), builder(module.getContext()),
-        reportAcceptance(reportAcceptance) {}
+        reportAcceptance(reportAcceptance),
+        decoderVectorLimit(decoderVectorLimit) {}
 
   /// Builds the entry point, or returns failure after a diagnostic.
   FailureOr<func::FuncOp> lower();
@@ -234,6 +239,7 @@ private:
   unsigned sessionForReadout(size_t index) const;
   Value decoderCall(Location loc, StringRef name, ValueRange args,
                     bool returns = false);
+  Value correctionBit(Location loc, Value data, int32_t index);
   LogicalResult lowerDecoder(Operation *op, ValueRange records, bool terminal);
   Value toBoolean(Value physValue);
   Attribute carrierOf(Value state);
@@ -247,12 +253,13 @@ private:
   qlx::phys::ArchitectureOp machine;
   OpBuilder builder;
   bool reportAcceptance;
+  unsigned decoderVectorLimit;
   // Defer every use until return so a whole-shot decoder can release its
   // observables after the final packet, even if a check was measured earlier.
   SmallVector<std::pair<Value, bool>> selectionBits;
   SymbolTableCollection symbols;
   /// Classical values and records. A measured record maps to its
-  /// `!quake.measure` until a Boolean is read from it, then to that `i1`.
+  /// `!quake.measure`; its discriminated Boolean is cached separately.
   /// A record from `arith.select` or from a region boundary maps to an `i1`.
   /// States are tracked in `wires`.
   IRMapping values;
@@ -285,6 +292,7 @@ private:
     arith::ConstantIntOp placeholder;
     Value rawParity;
   };
+  Operation *returnBuffer = nullptr;
   // Each terminal gadget owns one observable in the configured record map.
   // Resolve its SSA value at first use, after intervening submissions.
   DenseMap<StringAttr, SmallVector<TerminalReadout>> terminalReadouts;
@@ -308,7 +316,7 @@ LogicalResult GraphLowering::checkSidecars() {
 }
 
 LogicalResult GraphLowering::collectDecoders() {
-  llvm::MapVector<StringAttr, unsigned> callbacks;
+
   auto result = graph.walk([&](Operation *op) -> WalkResult {
     if (!isa<qlx::phys::SubmitSyndromeOp, qlx::phys::DecodeBitOp>(op))
       return WalkResult::advance();
@@ -317,17 +325,12 @@ LogicalResult GraphLowering::collectDecoders() {
       return WalkResult::interrupt();
     };
     auto session = op->getAttrOfType<IntegerAttr>("decoder_session");
-    auto reset = op->getAttrOfType<FlatSymbolRefAttr>("decoder_reset");
-    auto submit = op->getAttrOfType<FlatSymbolRefAttr>("decoder_submit");
-    auto correction =
-        op->getAttrOfType<FlatSymbolRefAttr>("decoder_correction");
     if (!session || !session.getType().isSignlessInteger(64) ||
-        session.getInt() < 0 || !reset || !submit || !correction)
-      return reject("decoder requires a nonnegative i64 session and reset, "
-                    "submit, and correction callbacks");
+        session.getInt() < 0)
+      return reject("decoder requires a nonnegative i64 session");
     if (op->hasAttr("decoder_window") || op->hasAttr("decoder_overlap") ||
         op->hasAttr("decoder_erasure_semantics"))
-      return reject("packed-record decoder lowering supports only whole-shot "
+      return reject("decoder kernel lowering supports only whole-shot "
                     "decoding without erasures");
     uint64_t count = 1;
     if (auto attr = op->getAttr("decoder_num_observables")) {
@@ -337,37 +340,23 @@ LogicalResult GraphLowering::collectDecoders() {
         return reject("decoder_num_observables must be a positive i64");
       count = integer.getInt();
     }
-    DecoderBinding binding{session.getInt(), reset.getAttr(), submit.getAttr(),
-                           correction.getAttr(), count};
+    DecoderBinding binding{session.getInt(), count};
     auto symbol = op->getAttrOfType<FlatSymbolRefAttr>("decoder").getAttr();
     for (const auto &[other, value] : decoders)
       if ((other == symbol && value != binding) ||
-          (other != symbol && value.session == binding.session &&
-           value.reset == binding.reset && value.submit == binding.submit &&
-           value.getter == binding.getter))
-        return reject("decoder symbols require consistent, distinct runtime "
-                      "bindings");
+          (other != symbol && value.session == binding.session))
+        return reject("decoder symbols require consistent, distinct sessions");
     decoders[symbol] = binding;
-    const std::pair<StringAttr, unsigned> signatures[] = {
-        {binding.reset, 0}, {binding.submit, 1u}, {binding.getter, 2u}};
-    for (auto [callback, abi] : signatures) {
-      if (callback.getValue().empty())
-        return reject("decoder callback symbols must be nonempty");
-      auto [found, inserted] = callbacks.try_emplace(callback, abi);
-      if (!inserted && found->second != abi)
-        return reject("decoder callback symbol is used with conflicting "
-                      "signatures");
-    }
     if (isa<qlx::phys::DecodeBitOp>(op) && !op->hasAttr("parity_indices"))
       return reject("decoded readout requires explicit parity_indices");
     return WalkResult::advance();
   });
   if (result.wasInterrupted())
     return failure();
-  for (const auto &[name, signature] : callbacks)
-    if (SymbolTable::lookupSymbolIn(module, name.getValue()))
-      return graph.emitOpError("decoder callback collides with source symbol: ")
-             << name.getValue();
+  for (StringRef name : {resetDecoder, submitSyndromes, getCorrections})
+    if (!decoders.empty() && module.lookupSymbol(name))
+      return graph.emitOpError("decoder kernel collides with source symbol: ")
+             << name;
   return success();
 }
 
@@ -384,7 +373,7 @@ LogicalResult GraphLowering::collectReadoutPlan() {
   auto frames = graph->getAttrOfType<ArrayAttr>("decoder_frame_inputs");
   if (!ends || !frames || ends.size() == 0 || decoders.size() != 1)
     return graph.emitOpError(
-        "readout plan requires one packed decoder and nonempty sessions");
+        "readout plan requires one decoder and nonempty sessions");
   DecoderBinding &binding = decoders.begin()->second;
   if (binding.session != 0 || frames.empty() ||
       frames.size() > binding.numObservables)
@@ -394,7 +383,8 @@ LogicalResult GraphLowering::collectReadoutPlan() {
   binding.numObservables = frames.size();
   int64_t previous = 0;
   for (int64_t end : ends.asArrayRef()) {
-    if (end <= previous || end - previous > 64 ||
+    if (end <= previous ||
+        (decoderVectorLimit && end - previous > decoderVectorLimit) ||
         static_cast<uint64_t>(end) > binding.numObservables)
       return graph.emitOpError("invalid readout session boundary");
     sessionEnds.push_back(end);
@@ -422,7 +412,7 @@ Value GraphLowering::decoderCall(Location loc, StringRef name, ValueRange args,
                                  bool returns) {
   SmallVector<Type> resultTypes;
   if (returns)
-    resultTypes.push_back(builder.getI64Type());
+    resultTypes.push_back(cudaq::cc::SequenceType::get(builder.getI1Type()));
   if (!module.lookupSymbol(name)) {
     OpBuilder::InsertionGuard guard(builder);
     builder.setInsertionPointToEnd(module.getBody());
@@ -431,9 +421,20 @@ Value GraphLowering::decoderCall(Location loc, StringRef name, ValueRange args,
         builder.getFunctionType(args.getTypes(), resultTypes));
     declaration.setPrivate();
   }
-  auto call = cudaq::cc::DeviceCallOp::create(builder, loc, resultTypes, name,
-                                              Value{}, args);
+  auto call = func::CallOp::create(builder, loc, name, resultTypes, args);
   return returns ? call.getResult(0) : Value{};
+}
+
+Value GraphLowering::correctionBit(Location loc, Value data, int32_t index) {
+  auto byte = builder.getIntegerType(8);
+  auto ptr = cudaq::cc::PointerType::get(byte);
+  Value array = cudaq::cc::CastOp::create(
+      builder, loc,
+      cudaq::cc::PointerType::get(cudaq::cc::ArrayType::get(byte)), data);
+  Value address = cudaq::cc::ComputePtrOp::create(
+      builder, loc, ptr, array, ArrayRef<cudaq::cc::ComputePtrArg>{index});
+  Value value = cudaq::cc::LoadOp::create(builder, loc, address);
+  return arith::TruncIOp::create(builder, loc, builder.getI1Type(), value);
 }
 
 LogicalResult GraphLowering::lowerDecoder(Operation *op, ValueRange records,
@@ -444,15 +445,18 @@ LogicalResult GraphLowering::lowerDecoder(Operation *op, ValueRange records,
   };
   auto symbol = op->getAttrOfType<FlatSymbolRefAttr>("decoder").getAttr();
   const auto &binding = decoders.find(symbol)->second;
-  if (!sessionEnds.empty() &&
+  // A routed plan captures packets in the arm that produces them and replays
+  // that shot's record prefix into the selected decoder at each query.
+  if (!sessionEnds.empty() && !graph->hasAttr("route_decoder_records") &&
       !isa<func::FuncOp>(builder.getInsertionBlock()->getParentOp()))
     return op->emitOpError(
         "readout plan requires unconditional record submissions");
   const bool grouped = binding.numObservables > 1 || !sessionEnds.empty();
   if (grouped) {
-    if (sessionEnds.empty() && binding.numObservables > 64)
+    if (sessionEnds.empty() && decoderVectorLimit &&
+        binding.numObservables > decoderVectorLimit)
       return op->emitOpError(
-          "a decoder session returns at most 64 corrections");
+          "correction width exceeds the target decoder vector limit");
     if (terminalReadouts[symbol].size() == binding.numObservables)
       return op->emitOpError("submits after the final decoder observable");
     if (terminal &&
@@ -462,27 +466,54 @@ LogicalResult GraphLowering::lowerDecoder(Operation *op, ValueRange records,
   }
   Value decoder = constant(binding.session);
   Value zero = constant(0);
-  // Operand order is the stream contract. `round` is provenance, not a
-  // transport tag for this unwindowed ABI. Never infer inputs from nearby MZs.
-  for (size_t offset = 0; offset < records.size(); offset += 64) {
-    auto batch =
-        records.slice(offset, std::min<size_t>(64, records.size() - offset));
-    Value packed = zero;
-    for (auto [index, record] : llvm::enumerate(batch)) {
-      Value word = arith::ExtUIOp::create(builder, loc, builder.getI64Type(),
-                                          toBoolean(record));
-      word = arith::ShLIOp::create(builder, loc, word, constant(index));
-      packed = arith::OrIOp::create(builder, loc, packed, word);
+  // Splitting a submission preserves its ordered record stream. A correction
+  // query consumes a session, so its requested width must fit in one call.
+  for (size_t offset = 0; offset < records.size();) {
+    auto batch = records.drop_front(offset);
+    if (decoderVectorLimit)
+      batch =
+          batch.take_front(std::min<size_t>(batch.size(), decoderVectorLimit));
+    offset += batch.size();
+    auto handle = cudaq::quake::MeasureType::get(builder.getContext());
+    auto array =
+        cudaq::cc::ArrayType::get(builder.getContext(), handle, batch.size());
+    Value buffer;
+    {
+      OpBuilder::InsertionGuard guard(builder);
+      // Routed submissions can be consumed after the producing arm exits.
+      if (graph->hasAttr("route_decoder_records")) {
+        auto function = builder.getInsertionBlock()
+                            ->getParentOp()
+                            ->getParentOfType<func::FuncOp>();
+        if (function)
+          builder.setInsertionPointToStart(&function.front());
+      }
+      buffer = cudaq::cc::AllocaOp::create(builder, loc, array);
     }
-    SmallVector<Value> args{decoder, constant(batch.size()), packed, zero};
+    for (auto [index, record] : llvm::enumerate(batch)) {
+      Value event = values.lookup(record);
+      if (!event || event.getType() != handle ||
+          invertedHandles.contains(event))
+        return op->emitOpError(
+            "decoder submissions require raw measurement events; "
+            "express derived parities in the decoder record map");
+      Value slot = cudaq::cc::ComputePtrOp::create(
+          builder, loc, cudaq::cc::PointerType::get(handle), buffer,
+          ArrayRef<cudaq::cc::ComputePtrArg>{static_cast<int32_t>(index)});
+      cudaq::cc::StoreOp::create(builder, loc, event, slot);
+    }
+    Value events = cudaq::cc::SequenceInitOp::create(
+        builder, loc, cudaq::cc::SequenceType::get(handle), buffer,
+        constant(batch.size()));
+    SmallVector<Value> args{decoder, events, zero};
     if (sessionEnds.empty()) {
-      decoderCall(loc, binding.submit.getValue(), args);
+      decoderCall(loc, submitSyndromes, args);
     } else {
       size_t readout = terminalReadouts[symbol].size();
       for (size_t id = sessionForReadout(readout); id < sessionEnds.size();
            ++id) {
         args.front() = constant(id);
-        decoderCall(loc, binding.submit.getValue(), args);
+        decoderCall(loc, submitSyndromes, args);
       }
     }
   }
@@ -503,11 +534,14 @@ LogicalResult GraphLowering::lowerDecoder(Operation *op, ValueRange records,
     }
     if (decode.getInvert())
       parity = arith::XOrIOp::create(builder, loc, parity, invert);
-    Value correction =
-        decoderCall(loc, binding.getter.getValue(),
-                    ValueRange{decoder, constant(1), zero}, true);
-    correction =
-        arith::TruncIOp::create(builder, loc, builder.getI1Type(), correction);
+    Value noReset = arith::ConstantIntOp::create(builder, loc, 0, 1);
+    Value corrections = decoderCall(
+        loc, getCorrections, ValueRange{decoder, constant(1), noReset}, true);
+    Value data = cudaq::cc::SequenceDataOp::create(
+        builder, loc, cudaq::cc::PointerType::get(builder.getIntegerType(8)),
+        corrections);
+    Value correction = correctionBit(loc, data, 0);
+    func::CallOp::create(builder, loc, "free", TypeRange{}, ValueRange{data});
     mapValue(decode.getResult(),
              arith::XOrIOp::create(builder, loc, parity, correction));
   }
@@ -598,10 +632,10 @@ FailureOr<func::FuncOp> GraphLowering::lower() {
   for (const auto &[symbol, binding] : decoders) {
     Value value = arith::ConstantIntOp::create(builder, graph.getLoc(),
                                                binding.session, 64);
-    decoderCall(graph.getLoc(), binding.reset.getValue(), value);
+    decoderCall(graph.getLoc(), resetDecoder, value);
     for (size_t i = 1; i < sessionEnds.size(); ++i) {
       Value id = arith::ConstantIntOp::create(builder, graph.getLoc(), i, 64);
-      decoderCall(graph.getLoc(), binding.reset.getValue(), id);
+      decoderCall(graph.getLoc(), resetDecoder, id);
     }
   }
   // Step 5: Map the graph's arguments to the entry's. An `index` argument
@@ -637,7 +671,8 @@ LogicalResult GraphLowering::resolveTerminalReadouts() {
              << symbol;
     }
     // Each session decodes the fault flips for its observables in order.
-    // Fetch the packed mask once for the entire group after its final record.
+    // Fetch the correction vector once for the entire group after its final
+    // record.
     SmallVector<Value> corrected;
     for (size_t begin = 0; begin < readouts.size();) {
       size_t session = sessionForReadout(begin);
@@ -650,6 +685,8 @@ LogicalResult GraphLowering::resolveTerminalReadouts() {
           if (!firstUse || use->isBeforeInBlock(firstUse))
             firstUse = use;
         }
+      if (firstUse && returnBuffer && returnBuffer->isBeforeInBlock(firstUse))
+        firstUse = returnBuffer;
       if (firstUse && !last->isBeforeInBlock(firstUse)) {
         return graph.emitOpError(
             "logical bit consumed before final session submission");
@@ -664,16 +701,17 @@ LogicalResult GraphLowering::resolveTerminalReadouts() {
         return arith::ConstantIntOp::create(builder, loc, n, 64);
       };
       Value flips = decoderCall(
-          loc, binding.getter.getValue(),
+          loc, getCorrections,
           ValueRange{word(sessionEnds.empty() ? binding.session : session),
-                     word(end - begin), word(0)},
+                     word(end - begin),
+                     arith::ConstantIntOp::create(builder, loc, 0, 1)},
           true);
+      Value data = cudaq::cc::SequenceDataOp::create(
+          builder, loc, cudaq::cc::PointerType::get(builder.getIntegerType(8)),
+          flips);
       for (size_t i = begin; i < end; ++i) {
         auto &[placeholder, raw] = readouts[i];
-        Value shifted =
-            arith::ShRUIOp::create(builder, loc, flips, word(i - begin));
-        Value flip =
-            arith::TruncIOp::create(builder, loc, builder.getI1Type(), shifted);
+        Value flip = correctionBit(loc, data, i - begin);
         Value bit = arith::XOrIOp::create(builder, loc, raw, flip);
         if (!frameInputs.empty())
           for (unsigned input : frameInputs[i]) {
@@ -690,6 +728,7 @@ LogicalResult GraphLowering::resolveTerminalReadouts() {
         corrected.push_back(bit);
         placeholder.getResult().replaceAllUsesWith(bit);
       }
+      func::CallOp::create(builder, loc, "free", TypeRange{}, ValueRange{data});
       begin = end;
     }
     for (auto &readout : readouts)
@@ -790,16 +829,18 @@ LogicalResult GraphLowering::lowerOp(Operation *op) {
         // records, selects their bits. Selecting the measurement handles
         // instead would drop an inverted product's complement, which
         // `toBoolean` finds through the product's own handle.
+        IRMapping operands;
         for (Value operand : other->getOperands())
-          if (isa<qlx::phys::RecordType>(operand.getType()))
-            toBoolean(operand);
-        // The clone maps its results in `values`, so log what they replace.
-        for (Value result : other->getResults())
-          undoLog.emplace_back(result, values.lookupOrNull(result));
-        Operation *lowered = builder.clone(*other, values);
-        for (Value result : lowered->getResults())
-          if (isa<qlx::phys::RecordType>(result.getType()))
+          operands.map(operand, isa<qlx::phys::RecordType>(operand.getType())
+                                    ? toBoolean(operand)
+                                    : values.lookup(operand));
+        Operation *lowered = builder.clone(*other, operands);
+        for (auto [original, result] :
+             llvm::zip(other->getResults(), lowered->getResults())) {
+          if (isa<qlx::phys::RecordType>(original.getType()))
             result.setType(builder.getI1Type());
+          mapValue(original, result);
+        }
         return success();
       });
 }
@@ -1200,13 +1241,12 @@ void GraphLowering::finishSyndromeRound(Block::iterator first,
   DenseSet<Operation *> classical;
   for (Operation &op :
        llvm::make_early_inc_range(llvm::make_range(first, end))) {
-    auto call = dyn_cast<cudaq::cc::DeviceCallOp>(op);
-    bool submit = call && llvm::any_of(decoders, [&](const auto &entry) {
-                    return entry.second.submit.getValue() == call.getCallee();
-                  });
-    if (isa<cudaq::quake::DiscriminateOp>(op) || submit ||
-        isa<arith::ConstantOp, arith::ExtUIOp, arith::ShLIOp, arith::OrIOp,
-            arith::XOrIOp>(op)) {
+    auto call = dyn_cast<func::CallOp>(op);
+    bool submit = call && call.getCallee() == submitSyndromes;
+    if (isa<cudaq::quake::DiscriminateOp, cudaq::cc::AllocaOp,
+            cudaq::cc::ComputePtrOp, cudaq::cc::SequenceInitOp,
+            cudaq::cc::StoreOp, arith::ConstantOp, arith::XOrIOp>(op) ||
+        submit) {
       if (!pending)
         pending = &op;
       classical.insert(&op);
@@ -1341,6 +1381,8 @@ LogicalResult GraphLowering::lowerIf(qlx::cflow::IfOp op) {
       [&](OpBuilder &, Location, Region &region) {
         region.takeBody(scratch.getElseRegion());
       });
+  if (op->hasAttr("logical_decision"))
+    ifOp->setAttr("logical_decision", builder.getUnitAttr());
   scratch.erase();
   builder.setInsertionPointAfter(ifOp);
   rollbackValues(mark);
@@ -1465,13 +1507,15 @@ Value GraphLowering::toBoolean(Value physValue) {
   Value value = values.lookup(physValue);
   if (!isa<cudaq::quake::MeasureType>(value.getType()))
     return value;
+  if (Value bit = values.lookupOrNull(value))
+    return bit;
   Location loc = physValue.getLoc();
   Value bit = cudaq::quake::DiscriminateOp::create(builder, loc,
                                                    builder.getI1Type(), value);
   if (invertedHandles.contains(value))
     bit = arith::XOrIOp::create(
         builder, loc, bit, arith::ConstantIntOp::create(builder, loc, 1, 1));
-  mapValue(physValue, bit);
+  mapValue(value, bit);
   return bit;
 }
 
@@ -1529,6 +1573,7 @@ LogicalResult GraphLowering::lowerReturn(qlx::phys::ReturnOp op) {
   Value buffer = cudaq::cc::AllocaOp::create(
       builder, loc,
       cudaq::cc::ArrayType::get(builder.getContext(), i1Type, bits.size()));
+  returnBuffer = buffer.getDefiningOp();
   auto slotType = cudaq::cc::PointerType::get(i1Type);
   for (auto [i, bit] : llvm::enumerate(bits)) {
     Value slot = cudaq::cc::ComputePtrOp::create(
@@ -1570,7 +1615,9 @@ public:
     for (Operation &op : *module.getBody())
       source.push_back(&op);
     // Step 3: Translate the graph into a detached entry point.
-    auto entryPoint = GraphLowering(module, graph, reportAcceptance).lower();
+    auto entryPoint =
+        GraphLowering(module, graph, reportAcceptance, decoderVectorLimit)
+            .lower();
     if (failed(entryPoint)) {
       signalPassFailure();
       return;
@@ -1587,6 +1634,12 @@ public:
                      llvm::IsaPred<cudaq::cc::SequenceType>) &&
         failed(cudaq::IRBuilder::atBlockEnd(module.getBody())
                    .loadIntrinsic(module, "__nvqpp_vectorCopyCtor"))) {
+      signalPassFailure();
+      return;
+    }
+    if (module.lookupSymbol(getCorrections) &&
+        failed(cudaq::IRBuilder::atBlockEnd(module.getBody())
+                   .loadIntrinsic(module, "free"))) {
       signalPassFailure();
       return;
     }

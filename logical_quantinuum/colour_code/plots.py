@@ -229,7 +229,7 @@ def plot_rb(args, failures, totals, estimates, paper_epsilon):
         encodings[d] for d, (value, _) in estimates.items() if value is None
     ]
     if encoded and not missing:
-        fig.text(.08, .09, "Encoded circuits use one shared extraction round every seven random Cliffords.",
+        fig.text(.08, .09, "Encoded circuits use gate-only Cliffords between preparation and readout.",
                  fontsize=9)
     if missing:
         reason = ("only one length sampled" if len(args.length) == 1 else

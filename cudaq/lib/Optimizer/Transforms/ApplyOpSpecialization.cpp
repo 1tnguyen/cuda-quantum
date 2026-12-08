@@ -1764,12 +1764,7 @@ public:
   static SmallVector<Operation *> getOpsToInvert(Block &block) {
     SmallVector<Operation *> ops;
     for (auto &op : block)
-      if (cudaq::opt::detail::hasCharacteristic(
-              [](Operation &nested) {
-                return nested.hasTrait<cudaq::QuantumGate>() ||
-                       isa<cudaq::quake::IdleOp, CallOpInterface>(nested);
-              },
-              op))
+      if (cudaq::opt::hasQuantum(op) || cudaq::opt::hasCallOp(op))
         ops.push_back(&op);
     return ops;
   }
@@ -2072,13 +2067,6 @@ public:
         newApplyOps.push_back(app);
         call->replaceAllUsesWith(app->getResults());
         call->erase();
-        continue;
-      }
-
-      // An idle round is self-adjoint and keeps its place in the reversed
-      // circuit.
-      if (isa<cudaq::quake::IdleOp>(op)) {
-        op->moveBefore(term);
         continue;
       }
 

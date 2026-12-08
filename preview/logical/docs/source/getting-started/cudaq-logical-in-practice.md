@@ -160,6 +160,41 @@ one result per measurement, in the kernel's return order:
 :end-before: END_KERNEL_IMPORT
 ```
 
+For execution, `compile_kernel` takes the CUDA-Q kernel and the bound device
+directly. Kernel arguments after the kernel are specialized at compile time.
+
+```python
+physical = cql.compiler.compile_kernel(bell_pair, device=device)
+samples = cudaq.run(physical, shots_count=128)
+```
+
+A logical kernel can use a measurement result as the predicate of a later
+`if`. The device selects the measurement gadget. Its implementation defines
+the physical measurements and the Boolean returned to the kernel. A gadget
+may compute a local parity or use `ops.decode_bit` to combine its raw parity
+with a realtime decoder correction.
+
+For a whole-shot decoder, pass `pipeline=cql.compiler.pipelines.qec()` to
+obtain the selected protocol. An architecture adapter can then call
+`cql.compiler.bind_decoder` with its gadget error models and backend
+configuration functions. Logical uses the same executed gadget sequence to
+plan the model and route its measurement records. At each readout boundary it
+selects the configured model using the decisions already taken in that shot.
+The kernel author writes the same conditional for either implementation.
+
+This whole-shot policy handles finite protocols with initial patch
+preparations, ordered adjacent gadget inputs, and a final readout of all live
+patches. An intermediate measurement can return both its result and live
+patches. In a shared physical circuit, syndrome submissions may occur in a
+branch and grouped correction queries occur at unconditional readout sites.
+Reconstructing a Pauli frame from a measured control currently assumes one
+protected qubit per patch.
+The planner enumerates the possible decision histories, so the number of
+models to construct can grow exponentially. The backend adapter
+can reuse a runtime ID for equivalent configurations. An architecture that
+permutes physical carriers differently in each arm can request separate
+physical lowering for each path.
+
 Pass the build to `cql.estimate` to count its logical resources:
 
 ```{literalinclude} ../../../examples/steane_bell_e2e_workflow.py
