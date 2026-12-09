@@ -125,7 +125,7 @@ def build_definitions(distance, *, decoder=None):
 
     def measure_data(block, logical_support):
         if decoder is not None:
-            block, bits = ops.mz(block.data, record="terminal_data")
+            block, bits = ops.mz(block.data, record="terminal")
             result = ops.decode_bit(bits,
                                     decoder=decoder,
                                     parity_indices=tuple(logical_support))

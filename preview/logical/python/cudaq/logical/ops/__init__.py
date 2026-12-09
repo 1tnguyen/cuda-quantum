@@ -10,8 +10,6 @@
 from . import _impl
 
 __all__ = [
-    "submit_syndrome",
-    "decode_bit",
     "allocate",
     "all_false",
     "all_zero",
@@ -25,6 +23,8 @@ __all__ = [
     "cz",
     "discard",
     "consume",
+    "decode_bit",
+    "submit_syndrome",
     "delay",
     "h",
     "event_await",

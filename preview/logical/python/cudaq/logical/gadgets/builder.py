@@ -15,6 +15,8 @@ from typing import get_args, get_origin, get_type_hints
 
 import cudaq.mlir.ir as mlir_ir
 
+from cudaq.logical.ops._decoder import DecoderBuilder
+
 from cudaq.logical.algebra.angle import Angle
 from ..errors import InvalidSyndromeSchedule, ActionMismatch
 from cudaq.logical.programs.context import (
@@ -65,7 +67,6 @@ from ..std import (
     LogicalInstrumentRef,
     SyndromeExtractionAction,
 )
-from cudaq.logical.qec.decoder_attrs import decoder_attributes
 
 
 def _normalize_pairs(pairs, control_width: int, target_width: int):
@@ -133,12 +134,13 @@ def _carrier_offset(block, partition: str, index: int) -> int:
     raise KeyError(partition)
 
 
-class GadgetBuilder:
+class GadgetBuilder(DecoderBuilder):
     """P2A physical/QEC realization builder over typed patch boundaries."""
 
     def __init__(self, transaction, definition: GadgetDefinition) -> None:
         self.transaction = transaction
         self.definition = definition
+        self._decoder_rounds = {}
         self.context = transaction.context
         self.location = transaction.location
         self._patches: list[PatchValue] = []
@@ -147,7 +149,6 @@ class GadgetBuilder:
         self._produced_record_bases: set[str] = set()
         self._produced_records: set[str] = set()
         self._produced_record_order: list[str] = []
-        self._decoder_rounds: dict[str, int] = {}
         self._arguments = None
         self._finished = False
         self._bb_pending_continuation = None
@@ -2858,66 +2859,6 @@ class GadgetBuilder:
             self._subsystem_steps.append(step)
         return self._new_patch(operation.result, patch_value.encoding, epoch=to)
 
-    def decode_bit(self, bits, *, decoder, parity_indices, invert=False):
-        if not isinstance(bits, MeasurementBits) or bits.owner is not self:
-            raise TypeError(
-                "cudaq.logical.decode_bit expects measurement bits from this gadget"
-            )
-        self._before_operation("fabric.decode_bit")
-        attributes = decoder_attributes(decoder, self.context)
-        indices = tuple(parity_indices)
-        if any(
-                isinstance(index, bool) or not isinstance(index, int) or
-                index < 0 for index in indices):
-            raise TypeError("parity_indices must contain nonnegative integers")
-        if not isinstance(invert, bool):
-            raise TypeError("decode_bit invert must be Boolean")
-        attributes["parity_indices"] = mlir_ir.DenseI64ArrayAttr.get(
-            indices, self.context)
-        attributes["invert"] = mlir_ir.BoolAttr.get(invert,
-                                                    context=self.context)
-        operation = self._emit(
-            "fabric.decode_bit",
-            operands=[bits.mlir_value],
-            results=[self.i1_type],
-            attributes=attributes,
-        )
-        producer = self._measurement_parity(bits, indices=indices)
-        if isinstance(producer, ProfileParity) and invert:
-            producer = producer ^ True
-        return LogicalBool(operation.result, owner=self, producer=producer)
-
-    def submit_syndrome(self, bits, *, decoder, round=None):
-        bundles = bits if isinstance(bits, (tuple, list)) else (bits,)
-        if not bundles or any(
-                not isinstance(value, (MeasurementBits, SyndromeValue,
-                                       LogicalBool)) or value.owner is not self
-                for value in bundles):
-            raise TypeError(
-                "cudaq.logical.submit_syndrome expects syndrome or measurement "
-                "bits from this gadget, or a nonempty list or tuple of them")
-        self._before_operation("fabric.submit_syndrome")
-        attributes = decoder_attributes(decoder, self.context)
-        symbol = str(attributes["decoder"]).lstrip("@")
-        if round is None:
-            round = self._decoder_rounds.get(symbol, 0)
-        if isinstance(round, bool) or not isinstance(round, int) or round < 0:
-            raise ValueError("submit_syndrome round must be nonnegative")
-        self._decoder_rounds[symbol] = max(self._decoder_rounds.get(symbol, 0),
-                                           round + 1)
-        attributes.update({
-            "round":
-                mlir_ir.IntegerAttr.get(
-                    mlir_ir.IntegerType.get_signless(64, context=self.context),
-                    round,
-                ),
-        })
-        self._emit(
-            "fabric.submit_syndrome",
-            operands=[value.mlir_value for value in bundles],
-            attributes=attributes,
-        )
-
     def xor(self, lhs, rhs):
         if any(not isinstance(value, LogicalBool) or value.owner is not self
                for value in (lhs, rhs)):
@@ -3009,6 +2950,24 @@ class GadgetBuilder:
                             owner=self,
                             record=record_name),
         )
+
+    def decode_bit(self, bits, *, decoder, parity_indices=None, invert=False):
+        indices = None if parity_indices is None else tuple(parity_indices)
+        value = super().decode_bit(bits,
+                                   decoder=decoder,
+                                   parity_indices=indices,
+                                   invert=invert)
+        # The outcome map identifies the nominal observable used to configure a
+        # decoder. The runtime result also includes the predicted error flip.
+        if indices == ():
+            producer = ProfileParity()
+        elif isinstance(bits, MeasurementBits):
+            producer = self._measurement_parity(bits, indices=indices)
+        else:
+            producer = bits.producer
+        if isinstance(producer, ProfileParity) and invert:
+            producer = producer ^ True
+        return LogicalBool(value.mlir_value, owner=self, producer=producer)
 
     def parity(self, *bits):
         if not bits or any(not isinstance(value, MeasurementBits) or

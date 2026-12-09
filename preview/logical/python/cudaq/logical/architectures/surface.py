@@ -1520,8 +1520,10 @@ def definitions(distance: int) -> SurfaceDefinitions:
     return _family[distance]
 
 
+@lru_cache(maxsize=None)
 def interleaved_nz_definitions(distance: int,
                                *,
+                               decoded: bool = False,
                                decoder=None) -> SurfaceInterleavedNZDefinitions:
     """Return N/Z preparations, syndrome extraction, and destructive readouts.
 
@@ -1539,18 +1541,15 @@ def interleaved_nz_definitions(distance: int,
     With a DecoderSpec, each extraction submits its check bits in circuit
     order. Each readout submits its data and returns the corrected logical
     measurement via ``ops.decode_bit``. Its contract describes the raw observable.
+
+    Set decoded=True for one whole-shot stream shared by these gadgets, or
+    pass a DecoderSpec to control sharing when composing protocols.
     """
-    if decoder is None:
-        return _interleaved_nz_definitions(distance)
-    return _build_interleaved_nz_definitions(distance, decoder=decoder)
-
-
-@lru_cache(maxsize=None)
-def _interleaved_nz_definitions(distance):
-    return _build_interleaved_nz_definitions(distance)
-
-
-def _build_interleaved_nz_definitions(distance, *, decoder=None):
+    if decoded:
+        if decoder is not None:
+            raise ValueError("select decoded=True or provide a decoder spec")
+        from cudaq.logical.qec import DecoderSpec
+        decoder = DecoderSpec("surface_memory")
     from ._surface_interleaved import build_definitions
 
     result, contracts, sites = build_definitions(distance, decoder=decoder)

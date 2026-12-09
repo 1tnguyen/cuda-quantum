@@ -12,14 +12,22 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class DecoderSpec:
-    """Identify a CUDA-QX decoder session and its logical correction width.
+    """Reference a protocol decoder stream and specify its correction width.
+
+    Reuse a name to share the stream across gadgets. Execution preparation
+    assigns distinct runtime IDs to distinct names in the selected graph.
+    Supply session_id only when deployment requires a fixed ID.
+
+    num_observables is the number of correction bits returned together by
+    the model. For a joint readout, gadgets issue one decode_bit per
+    observable in the model's order.
 
     Syndrome measurements are submitted in gadget order. The selected target
     supplies the CUDA-QX device kernels. The application configures the decoder.
     """
 
     name: str
-    session_id: int = 0
+    session_id: int | None = None
     num_observables: int = 1
 
     def __post_init__(self):
@@ -30,7 +38,8 @@ class DecoderSpec:
                 "DecoderSpec.num_observables must be a positive int64")
         if not isinstance(self.name, str) or not self.name:
             raise TypeError("decoder name must be a nonempty string")
-        if (isinstance(self.session_id, bool) or
+        if self.session_id is not None and (
+                isinstance(self.session_id, bool) or
                 not isinstance(self.session_id, int) or
                 not 0 <= self.session_id < 2**63):
             raise ValueError("decoder session_id must be a nonnegative int64")

@@ -80,7 +80,8 @@ def _decoder_binding(physical):
             bindings.add(
                 DecoderSpec(
                     name=attrs["decoder"].value,
-                    session_id=attrs["decoder_session"].value,
+                    session_id=physical.decoder_sessions[
+                        attrs["decoder"].value],
                     num_observables=attrs["decoder_num_observables"].value
                     if "decoder_num_observables" in attrs else 1))
         return ir.WalkResult.ADVANCE

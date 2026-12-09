@@ -9,6 +9,12 @@
 
 from cudaq.mlir import ir
 
+# PhysToQuake emits calls to these Quake symbols. Their suffixes match the
+# Python binding names that CUDA-Q QEC registers in py_decoding.cpp after
+# loader.py loads the active target's C++ __qpu__ kernels. At compile time,
+# link_decoder_kernels binds each symbol to its registered implementation.
+# During a Quantinuum shot, for example, the get_corrections wrapper calls
+# cudaq::device_call(get_corrections_ui64, ...) and returns the correction bits.
 RESET = "cudaq_qec.reset_decoder"
 SUBMIT = "cudaq_qec.enqueue_syndromes"
 CORRECTIONS = "cudaq_qec.get_corrections"
@@ -23,6 +29,7 @@ def decoder_vector_limit():
 
 
 def link_decoder_kernels(module):
+    """Link target-specific decoder kernel definitions into the Quake module."""
     declarations = {
         op.name.value: op
         for op in module.body.operations
@@ -36,6 +43,8 @@ def link_decoder_kernels(module):
 
     with module.context:
         for name, declaration in declarations.items():
+            # The registry indexes kernels by their Python binding names and
+            # returns the compiled C++ symbol together with its MLIR module.
             key = cudaq_qec.qec.__name__ + "." + name.split(".")[-1]
             registered = cudaq_runtime.checkRegisteredCppDeviceKernel(
                 module, key)
@@ -55,9 +64,13 @@ def link_decoder_kernels(module):
                 raise TypeError(
                     f"{name} requires {declaration.type}, got {definition.type}"
                 )
+            # Keep the name used by the existing Quake calls. Rename references
+            # inside the imported module as well as the definition itself.
             ir.SymbolTable.replace_all_symbol_uses(symbol, name,
                                                    library.operation)
             ir.SymbolTable.set_symbol_name(definition, name)
+            # The imported function is a private callee of the physical kernel.
+            # updateModule replaces the declaration and merges its dependencies.
             if "cudaq-entrypoint" in definition.attributes:
                 del definition.attributes["cudaq-entrypoint"]
             definition.attributes["sym_visibility"] = ir.StringAttr.get(

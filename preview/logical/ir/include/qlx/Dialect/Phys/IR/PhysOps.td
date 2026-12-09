@@ -770,7 +770,6 @@ def Phys_SubmitSyndromeOp : Phys_Op<"submit_syndrome", []> {
     Variadic<AnyType>:$records,
     I64Attr:$round,
     FlatSymbolRefAttr:$decoder,
-    OptionalAttr<StrAttr>:$decoder_erasure_semantics,
     OptionalAttr<StrAttr>:$event_id
   );
   let assemblyFormat = "$records attr-dict `:` type($records)";
@@ -778,11 +777,10 @@ def Phys_SubmitSyndromeOp : Phys_Op<"submit_syndrome", []> {
 }
 
 def Phys_DecodeBitOp : Phys_Op<"decode_bit", []> {
-  let summary = "request one corrected bit from a decoder over physical records";
+  let summary = "return the decoder-corrected parity of physical measurement records";
   let arguments = (ins
     Variadic<AnyType>:$records,
     FlatSymbolRefAttr:$decoder,
-    OptionalAttr<StrAttr>:$decoder_erasure_semantics,
     OptionalAttr<DenseI64ArrayAttr>:$parity_indices,
     DefaultValuedAttr<BoolAttr, "false">:$invert,
     OptionalAttr<StrAttr>:$event_id

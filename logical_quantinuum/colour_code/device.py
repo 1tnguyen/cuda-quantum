@@ -17,17 +17,13 @@ from .gadgets import colour_code
 ENTANGLER_P = 1 - math.sqrt(1 - 5 * .00079 / 4)
 
 
-
-
 def colour_device(distance, blocks):
     """Bind one packed measurement stream and the full Clifford gadget set.
 
     The device declares readout capacity. Individual kernels specialize
     the number of logical results and session boundaries at compilation.
     """
-    decoder = cql.qec.DecoderSpec("colour_decoder",
-                                  session_id=0,
-                                  num_observables=blocks)
+    decoder = cql.qec.DecoderSpec("colour_decoder", num_observables=blocks)
     code, gadgets = colour_code(distance, decoder)
     architecture = cql.devices.QECArchitecture("colour",
                                                code.default_encoding,

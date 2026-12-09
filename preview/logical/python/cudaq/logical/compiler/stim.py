@@ -17,6 +17,67 @@ from .noise import (Depolarize1Placement, StandardDepolarizingNoise,
                     _standard_noise_placement)
 
 
+def _record_parities(profiles, projections):
+    """Substitute virtual boundary syndromes into absolute measurement records."""
+    measurement_offset = 0
+    virtual = ()
+    detectors = []
+    observables = []
+    for profile, projection in zip(profiles, projections, strict=True):
+        record_indices = projection.record_indices
+
+        def lower(parity):
+            support = set()
+            constant = parity.constant
+            for record in parity.records:
+                index = measurement_offset + record_indices[record.name]
+                support.symmetric_difference_update((index,))
+            for term in parity.input_syndromes:
+                incoming, offset = virtual[term.index]
+                support.symmetric_difference_update(incoming)
+                constant ^= offset
+            return frozenset(support), constant
+
+        detectors.extend(lower(row.parity) for row in profile.detectors)
+        observables.extend(
+            (row.index, lower(row.parity)) for row in profile.observables)
+        if profile.output_profiles:
+            previous_presentation, = profile.output_profiles.values()
+            width = previous_presentation.effective_stabilizers.nrows
+            rows = {
+                row.index: lower(row.parity) for row in profile.output_syndromes
+            }
+            if set(rows) != set(range(width)):
+                raise ValueError("every output virtual syndrome must be bound")
+            virtual = tuple(rows[i] for i in range(width))
+        measurement_offset += len(projection.interface.measurements)
+    return detectors, observables
+
+
+def detector_record_indices(profiles):
+    """Return absolute measurement indices for each detector of a closed gadget chain."""
+    profiles = tuple(profiles)
+    projections = [
+        project_clifford(compile(p), gadget=p.gadget.name) for p in profiles
+    ]
+    if len(profiles) < 2 or any(
+            len(p.interface.inputs) != int(
+                i > 0) or len(p.interface.outputs) != int(i + 1 < len(profiles))
+            for i, p in enumerate(projections)):
+        raise ValueError("detector records require a closed single-block chain")
+    for left, right in zip(profiles, profiles[1:]):
+        previous, = left.output_profiles.values()
+        following, = right.input_profiles.values()
+        if previous is not following:
+            raise ValueError(
+                "adjacent profiles must use the same code presentation")
+    detectors, _ = _record_parities(profiles, projections)
+    if any(constant for _, constant in detectors):
+        raise ValueError(
+            "decoder measurement indices require zero-offset detector parities")
+    return tuple(tuple(sorted(indices)) for indices, _ in detectors)
+
+
 def emit_stim(
     profiles,
     *,
@@ -44,26 +105,6 @@ def emit_stim(
 
     Returns annotated circuit text directly, without a simulator dependency.
     """
-    return _lower_stim_chain(profiles,
-                             noise=noise,
-                             depolarizations=depolarizations)[0]
-
-
-def detector_record_indices(profiles) -> tuple[tuple[int, ...], ...]:
-    """Return each detector's absolute measurement indices for a closed chain.
-
-    Uses exactly the contract substitution and measurement ordering of
-    ``emit_stim`` without parsing Stim text or requiring the Stim package.
-    Each row is an XOR support; duplicates cancel. Affine detector offsets
-    are rejected because measurement-index rows alone cannot express them.
-    """
-    _, detectors = _lower_stim_chain(profiles)
-    if any(constant for _, constant in detectors):
-        raise ValueError("detector record indices require zero-offset parities")
-    return tuple(tuple(sorted(support)) for support, _ in detectors)
-
-
-def _lower_stim_chain(profiles, *, noise=None, depolarizations=None):
     from cudaq.logical.gadgets import GadgetContract
 
     profiles = tuple(profiles)
@@ -90,9 +131,7 @@ def _lower_stim_chain(profiles, *, noise=None, depolarizations=None):
     next_carrier = 0
     previous_port = None
     previous_presentation = None
-    virtual = ()
-    detectors = []
-    observables = []
+    projections = []
 
     for occurrence, profile in enumerate(profiles):
         if profile.success:
@@ -101,6 +140,7 @@ def _lower_stim_chain(profiles, *, noise=None, depolarizations=None):
             raise ValueError("only the final profile may declare observables")
         built = compile(profile)
         projection = project_clifford(built, gadget=profile.gadget.name)
+        projections.append(projection)
         inputs, outputs = projection.interface.inputs, projection.interface.outputs
         expected_inputs = 0 if occurrence == 0 else 1
         expected_outputs = 0 if occurrence == len(profiles) - 1 else 1
@@ -127,7 +167,6 @@ def _lower_stim_chain(profiles, *, noise=None, depolarizations=None):
 
         before, after = _standard_noise_placement(
             projection, noise, placements.get(occurrence, ()))
-        measurement_offset = measurement_count
 
         def append_noise(channel):
             append(channel.kind, [carriers[q] for q in channel.carriers],
@@ -165,36 +204,14 @@ def _lower_stim_chain(profiles, *, noise=None, depolarizations=None):
                         if set(channel.carriers) <= local:
                             append_noise(channel)
 
-        def lower(parity):
-            support = set()
-            constant = parity.constant
-            for record in parity.records:
-                index = measurement_offset + projection.record_indices[
-                    record.name]
-                support.symmetric_difference_update((index,))
-            for term in parity.input_syndromes:
-                incoming, offset = virtual[term.index]
-                support.symmetric_difference_update(incoming)
-                constant ^= offset
-            return frozenset(support), constant
-
-        detectors.extend(lower(row.parity) for row in profile.detectors)
-        observables.extend(
-            (row.index, lower(row.parity)) for row in profile.observables)
         if outputs:
             previous_presentation, = profile.output_profiles.values()
-            width = previous_presentation.effective_stabilizers.nrows
-            rows = {
-                row.index: lower(row.parity) for row in profile.output_syndromes
-            }
-            if set(rows) != set(range(width)):
-                raise ValueError("every output virtual syndrome must be bound")
-            virtual = tuple(rows[i] for i in range(width))
             previous_port = {
                 name: tuple(carriers[q] for q in values)
                 for name, values in outputs[0].partitions
             }
 
+    detectors, observables = _record_parities(profiles, projections)
     constant_index = None
     if any(row[1] for row in detectors) or any(
             row[1][1] for row in observables):
@@ -213,7 +230,7 @@ def _lower_stim_chain(profiles, *, noise=None, depolarizations=None):
         append("DETECTOR", targets(row))
     for index, row in observables:
         append("OBSERVABLE_INCLUDE", targets(row), index)
-    return "\n".join(lines) + "\n", tuple(detectors)
+    return "\n".join(lines) + "\n"
 
 
-__all__ = ["emit_stim", "detector_record_indices"]
+__all__ = ["detector_record_indices", "emit_stim"]

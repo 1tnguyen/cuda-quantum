@@ -58,14 +58,18 @@ def run_decoded(kernel,
     noise = cql.compiler.IndependentCXDepolarizingNoise(probability=p)
     models = {g: cql.analysis.edem_from_gadget(g, noise=noise) for g in gadgets}
     model = compose_layers(layers, models)
-    configuration = decoder_configuration(tuple(record_layers(layers)), gadgets,
-                                          model, observable_groups)
     protocol = scheduled_protocol(kernel.name, layers, memory.code,
                                   observable_groups)
     physical = cql.compile(protocol,
                            pipeline=cql.compiler.pipelines.physical(),
                            device=surface_device(memory.code, gadgets,
                                                  len(layers[0])))
+    session_id, = physical.decoder_sessions.values()
+    configuration = decoder_configuration(tuple(record_layers(layers)),
+                                          gadgets,
+                                          model,
+                                          observable_groups,
+                                          session_id=session_id)
     cudaq.set_target('stim')
     shot_noise = cudaq.NoiseModel()
     # CUDA-Q represents CX as X with one control. Use the same operand noise

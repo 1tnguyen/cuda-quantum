@@ -11,6 +11,14 @@
 
 include "mlir/Pass/PassBase.td"
 
+def PhysResolveDecoderSessions : Pass<"phys-resolve-decoder-sessions", "mlir::ModuleOp"> {
+  let summary = "Assign runtime IDs to the decoder streams used by one physical graph";
+  let options = [
+    Option<"entry", "entry", "std::string", /*default=*/"\"\"",
+           "Symbol of the phys.graph to prepare">
+  ];
+}
+
 def PhysToQuake : Pass<"phys-to-quake", "mlir::ModuleOp"> {
   let summary = "Lower a P3 physical graph to a Quake entry point";
   let description = [{
@@ -53,15 +61,12 @@ def PhysToQuake : Pass<"phys-to-quake", "mlir::ModuleOp"> {
         in the module. The Phys graph verifier resolves actions the same way.
       - `phys.condition`, `phys.xor`, and `phys.all_false` become `i1` logic.
         A measurement stays a `!quake.measure` until a Boolean is needed.
-      - `phys.submit_syndrome` and `phys.decode_bit` emit calls to the
-        CUDA-QX QPU kernels reset_decoder, enqueue_syndromes and get_corrections.
-        Each shot starts by resetting its bound decoder sessions. Submission
-        passes raw measurement handles in operand order with tag zero. Readout
-        combines the returned Boolean corrections with the gadget's measurement
-        parities in observable order. Build.to_quake links the registered kernel
-        definitions for the active target. The application supplies the decoder
-        configuration, including the mapping from raw events to detectors.
-        Windowed and erasure decoding are rejected.
+      - `phys.submit_syndrome` enqueues a round on the protocol’s decoder stream.
+        Each referenced decoder resets once at entry.
+        `phys.decode_bit` enqueues its terminal records. Once all observables in the
+        model have supplied their raw records, the CUDA-Q QEC kernel
+        `get_corrections` returns one Boolean flip per signed parity in
+        observable order. The target supplies the decoder kernel definitions.
       - `phys.delay`, `phys.barrier`, `phys.move`, and `event.fence` emit
         nothing and forward their states.
       - `arith` operations are cloned. A record operand becomes its `i1`, so
@@ -94,8 +99,8 @@ def PhysToQuake : Pass<"phys-to-quake", "mlir::ModuleOp"> {
   let options = [
     Option<"entry", "entry", "std::string", /*default=*/"\"\"",
            "Symbol of the phys.graph to translate">,
-    Option<"decoderVectorLimit", "decoder-vector-limit", "unsigned", "0",
-           "Maximum entries per decoder kernel call (zero for unbounded)">,
+    Option<"decoderVectorLimit", "decoder-vector-limit", "unsigned", "64",
+           "Maximum correction width for a planned session (zero for unbounded)">,
     Option<"reportAcceptance", "report-acceptance", "bool", "false",
            "Append the conjunction of unconditional event.selection predicates "
            "as a shot acceptance bit and execute the entire graph">

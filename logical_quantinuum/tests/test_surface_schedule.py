@@ -48,8 +48,7 @@ def test_parallel_gates_share_a_boundary_and_spectators_extract():
 
 
 def test_patchwork_executes_the_same_seams_and_records_as_the_model():
-    decoder = cql.qec.DecoderSpec('test_decoder',
-                                  num_observables=3)
+    decoder = cql.qec.DecoderSpec('test_decoder', num_observables=3)
     memory = surface.interleaved_nz_definitions(3, decoder=decoder)
     seams = tuple(
         zz_surgery(memory.code, 3, bottom=bottom, decoder=decoder)
@@ -101,14 +100,11 @@ def test_memory_links_decoder_kernels_for_active_target():
         cudaq.set_target("stim")
         simulation, module = packets()
         assert "simulation_enqueue_syndromes" in module
-        assert max(simulation) > 64
+        # Three rounds of 80 stabilizer measurements, followed by 81 data bits.
+        assert simulation == [64, 16] * 3 + [64, 17]
         cudaq.set_target("quantinuum", emulate=True, machine="Helios-1SC")
         quantinuum, module = packets()
         assert "enqueue_syndromes_ui64" in module
-        assert quantinuum == [
-            min(64, size - start)
-            for size in simulation
-            for start in range(0, size, 64)
-        ]
+        assert quantinuum == simulation
     finally:
         cudaq.reset_target()

@@ -29,7 +29,7 @@ else:
     from helios import HELIOS_DECODER_NOISE
 
 
-def memory_device(distance, *, decoder=None):
+def memory_device(distance, *, decoded=False, decoder=None):
     """Specify how the abstract P0 memory program is physically realized.
 
     P0 says "prepare zero, idle, measure Z" on a logical qubit. It does not
@@ -60,10 +60,12 @@ def memory_device(distance, *, decoder=None):
     # experiment. Each has a concrete interleaved N/Z circuit and an attached
     # detector contract describing measurement parities and syndrome boundaries;
     # EDEM derivation uses both the circuit and that contract.
-    # With decoder=, these stock gadgets explicitly submit check measurements
+    # With decoding enabled, these stock gadgets explicitly submit check measurements
     # and use decode_bit for terminal readout. Their contracts describe the
     # same physical circuit and its pre-correction observable for DEM analysis.
-    recipe = surface.interleaved_nz_definitions(distance, decoder=decoder)
+    recipe = surface.interleaved_nz_definitions(distance,
+                                                decoded=decoded,
+                                                decoder=decoder)
 
     # Make these implementations available to QEC selection. The encoding
     # identifies how one logical qubit is represented by the code block.
@@ -182,13 +184,7 @@ def memory(num_rounds: int):
 
 if __name__ == "__main__":
     args = parse_args()
-    # Bind Logical's generic packed-record interface to CUDA-QX callbacks.
-    # These names belong to the runtime library loaded below. The same
-    # cc.device_call IR is used locally and on Quantinuum; CUDA-Q owns the
-    # target-specific lowering. Decoder choice and configuration stay here.
-    decoder = cql.qec.DecoderSpec("memory_decoder",
-                                  session_id=0)
-    device = memory_device(args.distance, decoder=decoder)
+    device = memory_device(args.distance, decoded=True)
     logical = memory(args.num_rounds)
     p2 = cql.compile(logical,
                      pipeline=cql.compiler.pipelines.qec(),
@@ -211,8 +207,11 @@ if __name__ == "__main__":
     # equivalent columns. Logical resolves the detector rows from the same
     # contracts, and CUDA-QX supplies their sparse transport representation.
     independent, _ = edem.coalesce_dem_columns(edem.factorize_dem(model))
+    physical = cql.compile(p2,
+                           pipeline=cql.compiler.pipelines.physical(),
+                           device=device)
     config = qec.decoder_config()
-    config.id = 0  # Matches DecoderSpec.session_id above.
+    config.id, = physical.decoder_sessions.values()
     config.type = "nv-qldpc-decoder"
     config.stim_dem = str(cql.analysis.to_stim_dem(independent))
     config.D_sparse = qec.d_sparse(
@@ -221,10 +220,6 @@ if __name__ == "__main__":
     configuration = qec.multi_decoder_config()
     configuration.decoders = [config]
 
-    # Independently lower the same P0 program through the official path.
-    physical = cql.compile(logical,
-                           pipeline=cql.compiler.pipelines.physical(),
-                           device=device)
     # The selected gadgets carry fabric.submit_syndrome/decode_bit through
     # P2 -> P3. Stock Build.to_quake lowers them to the CUDA-QX runtime calls;
     # cudaq.run invokes to_quake automatically. No execution wrapper is needed.

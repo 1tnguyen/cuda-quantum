@@ -43,8 +43,7 @@ else:
 
 CODE = cql.codes.Steane
 
-DECODER = cql.qec.DecoderSpec("factory_and_data",
-                              num_observables=5)
+DECODER = cql.qec.DecoderSpec("factory_and_data", num_observables=5)
 
 
 def scratch(block, i):
@@ -215,7 +214,7 @@ def readout_maps():
     return detectors, observables
 
 
-def decoder_configuration():
+def decoder_configuration(session_id=0):
     detectors, observables = readout_maps()
     # True raw-state faults can flip the four factory observables and the
     # data together. They have zero syndrome in these readout consistency
@@ -224,6 +223,7 @@ def decoder_configuration():
     # correction is majority in each triple and Hamming decoding on the data.
     # The largest coset leader has one error in each of the five blocks.
     return decoder_yaml(num_faults=19,
+                        session_id=session_id,
                         checks=detectors,
                         flips=observables,
                         detectors=detectors,
@@ -234,9 +234,10 @@ def decoder_configuration():
 
 
 @contextmanager
-def configured_decoder():
+def configured_decoder(session_id):
     try:
-        if qec.configure_decoders_from_str(decoder_configuration()) != 0:
+        if qec.configure_decoders_from_str(
+                decoder_configuration(session_id)) != 0:
             raise RuntimeError(
                 "CUDA-QX rejected the factory/readout configuration")
         yield
@@ -353,9 +354,10 @@ def run_runtime(program,
     if p == 1:
         fault_mask ^= (1 << 15) - 1
         p = 0.
-    kernel = lower(program,
-                   error_frame=(target == "stim"),
-                   fault_mask=fault_mask).postselected_kernel()
+    physical = lower(program,
+                     error_frame=(target == "stim"),
+                     fault_mask=fault_mask)
+    kernel = physical.postselected_kernel()
     options = {}
     if p or readout_p:
         if target not in ("stim", "nvidia"):
@@ -369,7 +371,7 @@ def run_runtime(program,
             noise.add_all_qubit_channel("z", cudaq.BitFlipChannel(readout_p))
         options["noise_model"] = noise
     cudaq.set_random_seed(seed)
-    with configured_decoder():
+    with configured_decoder(physical.decoder_sessions[DECODER.name]):
         results = cudaq.run(kernel, shots_count=shots, **options)
     return np.asarray(results, dtype=bool)
 

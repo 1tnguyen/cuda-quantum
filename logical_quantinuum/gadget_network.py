@@ -138,6 +138,7 @@ def decoder_configuration(layers,
                           observable_groups=None,
                           *,
                           inner=None,
+                          session_id=0,
                           readout_plan=None,
                           canonical_columns=False,
                           measurement_map=None):
@@ -195,6 +196,7 @@ def decoder_configuration(layers,
         if observable_groups is not None:
             flips = [_parity(flips, group) for group in observable_groups]
         return decoder_yaml(num_faults=fault_port.size,
+                            session_id=session_id,
                             checks=checks,
                             flips=flips,
                             detectors=detectors,
@@ -228,6 +230,7 @@ def decoder_configuration(layers,
                                            priors,
                                            canonical_columns=canonical_columns)
         config = decoder_yaml(num_faults=len(priors),
+                              session_id=session,
                               checks=h,
                               flips=o,
                               probabilities=list(priors),
@@ -237,7 +240,6 @@ def decoder_configuration(layers,
             return config
         document = yaml.safe_load(config)
         decoder, = document["decoders"]
-        decoder["id"] = session
         configs.append(decoder)
         begin = end
     document["decoders"] = configs

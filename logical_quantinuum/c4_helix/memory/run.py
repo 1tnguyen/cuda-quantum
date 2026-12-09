@@ -72,12 +72,11 @@ def run_memory(distance, rounds, shots, p, seed, directory=None):
         edem.factorize_dem(edem.project_DEM(chain)))
     detectors = cql.compiler.detector_record_indices(contracts)
 
-    config = decoder_configuration(dem, detectors)
-
     # 3. Execute the same compiled gadget calls used to build the decoder.
     physical = cql.compile(encoded,
                            pipeline=cql.compiler.pipelines.physical(),
                            device=device)
+    config = decoder_configuration(dem, detectors, physical.decoder_sessions)
     if directory:
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "memory.edemb").write_bytes(dem.to_bytes())
@@ -118,10 +117,7 @@ def run_memory(distance, rounds, shots, p, seed, directory=None):
 
 def memory_device(distance):
     """Bind the Helix preparation, extraction and readout circuits to one block."""
-    decoders = tuple(
-        cql.qec.DecoderSpec(f"logical_{i}",
-                            session_id=i)
-        for i in range(2))
+    decoders = tuple(cql.qec.DecoderSpec(f"logical_{i}") for i in range(2))
     code, gadgets = memory_gadgets(distance, decoders)
     architecture = cql.devices.QECArchitecture("helix_memory",
                                                code.default_encoding,
@@ -398,7 +394,7 @@ def memory_gadgets(distance, decoders):
     return code, (prepare, store, *(readout(tail) for tail in range(period)))
 
 
-def decoder_configuration(dem, detectors):
+def decoder_configuration(dem, detectors, sessions):
     # Turn the composed model into the H and O matrices consumed by CUDA-QX.
     checks = [[] for _ in range(sum(dem.detectors))]
     logical_flips = [[], []]
@@ -414,7 +410,7 @@ def decoder_configuration(dem, detectors):
     configs = []
     for i, observable in enumerate(logical_flips):
         cfg = qec.decoder_config()
-        cfg.id, cfg.type = i, "nv-qldpc-decoder"
+        cfg.id, cfg.type = sessions[f"logical_{i}"], "nv-qldpc-decoder"
         cfg.block_size, cfg.syndrome_size = faults.size, len(detectors)
         cfg.H_sparse = qec.d_sparse(checks)
         cfg.O_sparse = qec.d_sparse([observable])
@@ -450,7 +446,8 @@ def decoder_configuration(dem, detectors):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--distance", type=int, choices=(3, 6), default=6)
     parser.add_argument("--rounds", type=int, default=20)
     parser.add_argument("--shots", type=int, default=128)

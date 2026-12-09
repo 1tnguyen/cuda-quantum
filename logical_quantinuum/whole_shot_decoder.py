@@ -17,12 +17,13 @@ def decoder_yaml(*,
                  flips,
                  detectors,
                  inner,
-                 probabilities=None):
+                 probabilities=None,
+                 session_id=0):
     """Decode one fixed measurement stream into one correction bit per observable."""
     priors = "" if probabilities is None else f"error_rate_vec: {probabilities}"
     return f"""
 decoders:
-  - id: 0
+  - id: {session_id}
     block_size: {num_faults}
     syndrome_size: {len(detectors)}
     {priors}

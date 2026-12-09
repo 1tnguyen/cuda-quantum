@@ -12,16 +12,20 @@ from cudaq.logical.qec.decoder_spec import DecoderSpec
 
 
 def decoder_attributes(decoder, context):
+    """Encode the stream reference shared by Fabric and Phys decoder operations.
+
+    An absent session ID lets the compiler assign one at the physical entry
+    graph. An absent observable count denotes a single correction bit.
+    """
     if not isinstance(decoder, DecoderSpec):
         raise TypeError("decoder= must be a DecoderSpec")
     attributes = {
-        "decoder":
-            mlir_ir.FlatSymbolRefAttr.get(decoder.name, context=context),
-        "decoder_session":
-            mlir_ir.IntegerAttr.get(
-                mlir_ir.IntegerType.get_signless(64, context=context),
-                decoder.session_id),
+        "decoder": mlir_ir.FlatSymbolRefAttr.get(decoder.name, context=context),
     }
+    if decoder.session_id is not None:
+        attributes["decoder_session"] = mlir_ir.IntegerAttr.get(
+            mlir_ir.IntegerType.get_signless(64, context=context),
+            decoder.session_id)
     if decoder.num_observables != 1:
         attributes["decoder_num_observables"] = mlir_ir.IntegerAttr.get(
             mlir_ir.IntegerType.get_signless(64, context=context),

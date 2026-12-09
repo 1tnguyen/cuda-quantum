@@ -489,9 +489,8 @@ private:
         // Affine outcome processing has no carrier action. GadgetSpec records
         // its exact parity; dynamic uses still fail at their controlling op.
         .Case<ParityOp, XorOp>([](auto) {})
-        // Decoder I/O has no carrier action. Fault analysis uses the
-        // pre-correction observable recorded in the gadget contract. A
-        // decoded result used for dynamic control still fails at that use.
+        // The detector model describes faults before decoding. Submissions
+        // have no carrier action and the outcome map gives the raw parity.
         .Case<SubmitSyndromeOp, DecodeBitOp>([](auto) {})
         .Case<AllZeroOp>([&](auto op) {
           auto tensor = dyn_cast<RankedTensorType>(op.getBits().getType());
