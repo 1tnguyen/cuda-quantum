@@ -39,7 +39,7 @@ class SurfaceInterleavedNZDefinitions:
     measure_x_data: gadgets.GadgetDefinition | None = None
 
 
-def build_definitions(distance, *, decoder=None):
+def build_definitions(distance, *, name=None, on_checks=None, readout_fn=None):
     from cudaq.logical.compiler import compile, project_clifford
 
     code = codes.Surface[distance]
@@ -54,9 +54,12 @@ def build_definitions(distance, *, decoder=None):
         key=lambda item: (item[0][1], item[0][0]))
     z_boundary_order = sorted(range(len(zs)), key=lambda i: zs[i].coordinate)
 
+    prefix = f"surface_d{distance}_circuit"
+    if name is not None:
+        prefix += f"_{name}"
+
     def define(function, name, action, result, *, rounds=1):
-        function.__name__ = function.__qualname__ = (
-            f"surface_d{distance}_circuit_{name}")
+        function.__name__ = function.__qualname__ = f"{prefix}_{name}"
         function.__annotations__ = {
             "block": types.patch[encoding],
             "return": result
@@ -84,15 +87,13 @@ def build_definitions(distance, *, decoder=None):
         block = ops.h(block.sx)
         # Resets belong to the next gadget that uses each ancilla. Only data
         # errors cross the encoded interface between extraction rounds.
-        measurements = []
+        records = {}
         for _, partition, i in ancillas:
-            block, bits = ops.mz(getattr(block, partition)[(i,)],
-                                 record=f"{partition}{i}")
-            measurements.append(bits)
-        if decoder is not None:
-            # One submission per extraction, preserving the measurement order
-            # used by the detector contract below.
-            ops.submit_syndrome(measurements, decoder=decoder)
+            name = f"{partition}{i}"
+            block, records[name] = ops.mz(getattr(block, partition)[(i,)],
+                                          record=name)
+        if on_checks is not None:
+            on_checks(records)
         return block
 
     extraction = define(extract, "extract", std.idle, types.patch[encoding])
@@ -124,20 +125,15 @@ def build_definitions(distance, *, decoder=None):
                   types.patch[encoding])
 
     def measure_data(block, logical_support):
-        if decoder is not None:
-            block, bits = ops.mz(block.data, record="terminal")
-            result = ops.decode_bit(bits,
-                                    decoder=decoder,
-                                    parity_indices=tuple(logical_support))
-            ops.discard(block)
-            return result
-        logical = []
+        records = {}
         for i in range(code.n):
-            block, outcome = ops.mz(block.data[(i,)], record=f"data{i}")
-            if i in logical_support:
-                logical.append(outcome)
+            name = f"data{i}"
+            block, records[name] = ops.mz(block.data[(i,)], record=name)
+        support = tuple(f"data{i}" for i in logical_support)
         ops.discard(block)
-        return ops.parity(*logical)
+        if readout_fn is not None:
+            return readout_fn(records, support)
+        return ops.parity(*(records[name] for name in support))
 
     def measure_z_data(block):
         return measure_data(block, code.lz[0])

@@ -20,6 +20,7 @@ phys.graph @entry on @m : (i1) -> () {
   phys.submit_syndrome %bit {round = 0 : i64, decoder = @right, event_id = "second"} : i1
   phys.submit_syndrome %bit {round = 0 : i64, decoder = @fixed, decoder_session = 0 : i64, event_id = "fixed"} : i1
   %r = phys.decode_bit %bit {decoder = @left, event_id = "read"} : i1 -> i1
+  %pair:2 = phys.decoder_corrections {decoder = @pair, decoder_num_observables = 2 : i64, event_id = "joint", reset = true} : i1, i1
   phys.return
 }
 // CHECK-LABEL: phys.graph @entry
@@ -27,6 +28,8 @@ phys.graph @entry on @m : (i1) -> () {
 // CHECK: decoder = @right, decoder_session = 2 : i64
 // CHECK: decoder = @fixed, decoder_session = 0 : i64
 // CHECK: decoder = @left, decoder_session = 1 : i64
+
+// CHECK: phys.decoder_corrections {decoder = @pair, decoder_num_observables = 2 : i64, decoder_session = 3 : i64, event_id = "joint", reset = true} : i1, i1
 
 phys.graph @unused on @m : (i1) -> () {
 ^bb0(%bit: i1):

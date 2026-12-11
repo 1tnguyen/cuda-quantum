@@ -10,6 +10,7 @@
 import cudaq
 import cudaq.logical as cql
 import cudaq_qec as qec
+from cudaq.logical.architectures import surface
 from cudaq.logical.analysis import compose_gadget_layers as compose_layers
 
 if __package__:
@@ -18,6 +19,25 @@ if __package__:
 else:
     from gadget_network import decoder_configuration, measurement_maps
     from surface_schedule import record_layers, scheduled_protocol, surface_layers
+
+
+def decoded_memory(distance, stream):
+    """Use the experiment's whole-shot model with every record in circuit order."""
+
+    def submit(records):
+        cql.ops.submit_syndrome(tuple(records.values()), decoder=stream)
+
+    def correct(records, support):
+        order = tuple(records)
+        return cql.ops.decode_bit(tuple(records[key] for key in order),
+                                  decoder=stream,
+                                  parity_indices=tuple(
+                                      order.index(key) for key in support))
+
+    return surface.interleaved_nz_definitions(distance,
+                                              name=stream.name,
+                                              on_checks=submit,
+                                              readout=correct)
 
 
 def surface_device(code, gadgets, n):

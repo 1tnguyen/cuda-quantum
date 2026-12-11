@@ -776,6 +776,17 @@ def Phys_SubmitSyndromeOp : Phys_Op<"submit_syndrome", []> {
   let hasVerifier = 1;
 }
 
+def Phys_DecoderCorrectionsOp : Phys_Op<"decoder_corrections", []> {
+  let summary = "read the stream's corrections in observable order";
+  let arguments = (ins FlatSymbolRefAttr:$decoder,
+                       OptionalAttr<I64Attr>:$decoder_num_observables,
+                       DefaultValuedAttr<BoolAttr, "false">:$reset,
+                       OptionalAttr<StrAttr>:$event_id);
+  let results = (outs Variadic<I1>:$corrections);
+  let assemblyFormat = "attr-dict `:` type($corrections)";
+  let hasVerifier = 1;
+}
+
 def Phys_DecodeBitOp : Phys_Op<"decode_bit", []> {
   let summary = "return the decoder-corrected parity of physical measurement records";
   let arguments = (ins

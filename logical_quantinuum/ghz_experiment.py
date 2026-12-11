@@ -34,12 +34,11 @@ import argparse
 
 import cudaq
 import cudaq.logical as cql
-from cudaq.logical.architectures import surface
 
 if __package__:
-    from .surface_experiment import run_decoded
+    from .surface_experiment import decoded_memory, run_decoded
 else:
-    from surface_experiment import run_decoded
+    from surface_experiment import decoded_memory, run_decoded
 
 
 @cudaq.kernel
@@ -59,7 +58,7 @@ def main(args):
     # The shared decoder returns one corrected measurement per terminal patch.
     decoder = cql.qec.DecoderSpec('ghz_decoder',
                                   num_observables=n)
-    memory = surface.interleaved_nz_definitions(args.distance, decoder=decoder)
+    memory = decoded_memory(args.distance, decoder)
     results = run_decoded(ghz, (n, args.basis == 'X'),
                           memory,
                           args.p,

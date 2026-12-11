@@ -27,7 +27,7 @@ def test_memory_corrects_a_terminal_data_fault(monkeypatch, target):
     qec = pytest.importorskip("cudaq_qec")
     examples = Path(__file__).resolve().parents[4] / "examples" / "standalone"
     monkeypatch.syspath_prepend(str(examples))
-    memory = import_module("09_realtime_surface_memory")
+    memory = import_module("realtime_surface_memory")
     if target == "quantinuum":
         cudaq.set_target(target, emulate=True, machine="Helios-1SC")
     else:
@@ -64,7 +64,7 @@ def test_noisy_stim_memory(monkeypatch):
     pytest.importorskip("cudaq_qec")
     examples = Path(__file__).resolve().parents[4] / "examples" / "standalone"
     monkeypatch.syspath_prepend(str(examples))
-    memory = import_module("09_realtime_surface_memory")
+    memory = import_module("realtime_surface_memory")
     try:
         args = memory.parse_args([
             "--target", "stim", "--distance", "3", "--rounds", "4", "--shots",
@@ -80,7 +80,7 @@ def test_noisy_stim_memory(monkeypatch):
 def test_noiseless_quantinuum_emulation(distance):
     pytest.importorskip("cudaq_qec")
     example = (Path(__file__).resolve().parents[4] / "examples" / "standalone" /
-               "09_realtime_surface_memory.py")
+               "realtime_surface_memory.py")
     result = subprocess.run([
         sys.executable,
         str(example), "--target", "quantinuum", "--emulate", "--distance",
@@ -94,3 +94,76 @@ def test_noiseless_quantinuum_emulation(distance):
                             text=True,
                             check=True)
     assert f"Logical Z failures: 0/100 (d={distance}, rounds={distance})" in result.stdout
+
+
+def test_two_memories_have_independent_decoders(monkeypatch):
+    """The same surface measurement circuit can drive two different models."""
+    import cudaq.logical as cql
+    from cudaq.logical.architectures import surface
+
+    qec = pytest.importorskip("cudaq_qec")
+    examples = Path(__file__).resolve().parents[4] / "examples" / "standalone"
+    monkeypatch.syspath_prepend(str(examples))
+    memory = import_module("realtime_surface_memory")
+    names = ("left", "right")
+    recipes = [
+        memory.memory_gadgets(3, cql.qec.DecoderSpec(name)) for name in names
+    ]
+    code = recipes[0].code
+    protocol = cql.compiler.ProtocolBuilder("two_memories",
+                                            signature=(),
+                                            results=(bool, bool))
+    patches = [
+        protocol.call(recipe.prepare_zero,
+                      protocol.allocate_patch(code, region="compute"))
+        for recipe in recipes
+    ]
+    bits = [
+        protocol.call(recipe.measure_z_with_syndrome, patch)
+        for recipe, patch in zip(recipes, patches)
+    ]
+    encoded = protocol.finish(*bits)
+    builder = cql.devices.DeviceBuilder("two_blocks", source_module=None)
+    architecture = cql.devices.QECArchitecture("surface",
+                                               code.default_encoding,
+                                               link_roots=())
+    region = builder.qec.bind(builder.logical.add_compute(capacity=2),
+                              architecture=architecture)
+    builder.physical.bind(
+        region,
+        to=builder.physical.add_qubits(
+            2 * code.block.size,
+            native_actions=cql.architecture.physical_actions.clifford_set(),
+            native_instruments=(cql.architecture.physical_instruments.MZ,)))
+    physical = cql.compile(encoded,
+                           device=builder.build(),
+                           pipeline=cql.compiler.pipelines.physical())
+    ids = physical.decoder_sessions
+    assert set(ids) == set(names) and ids["left"] != ids["right"]
+
+    models = []
+    for name, recipe in zip(names, recipes):
+        contracts = tuple(
+            surface.gadget_contract(g)
+            for g in (recipe.prepare_zero, recipe.measure_z_with_syndrome))
+        model, = memory.decoder_config(contracts,
+                                       .001,
+                                       session_id=ids[name],
+                                       stream=name).decoders
+        if name == "right":
+            model.O_sparse = qec.d_sparse([[]])
+        models.append(model)
+    configuration = qec.multi_decoder_config()
+    configuration.decoders = models
+    try:
+        cudaq.set_target("stim")
+        noise = cudaq.NoiseModel()
+        for carrier in (0, code.block.size):
+            noise.add_channel("mz", [carrier], cudaq.XError(.999999))
+        cudaq.set_random_seed(42)
+        assert qec.configure_decoders(configuration) == 0
+        assert cudaq.run(physical, shots_count=16,
+                         noise_model=noise) == [[False, True]] * 16
+    finally:
+        qec.finalize_decoders()
+        cudaq.reset_target()

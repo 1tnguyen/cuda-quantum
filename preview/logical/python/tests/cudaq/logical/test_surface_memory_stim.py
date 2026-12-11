@@ -40,18 +40,117 @@ def test_surface_memory_matches_reference(make_memory, stim,
 @pytest.mark.parametrize("distance", [3, 5])
 def test_decoder_preserves_memory_circuit_and_detector_map(distance, stim):
 
-    def circuit(decoded):
-        recipe = surface.interleaved_nz_definitions(distance, decoded=decoded)
+    stream = cql.qec.DecoderSpec("test")
+
+    def submit(records):
+        cql.ops.submit_syndrome(tuple(reversed(records.values())),
+                                decoder=stream)
+
+    def correct(records, support):
+        order = tuple(reversed(records))
+        return cql.ops.decode_bit(tuple(records[key] for key in order),
+                                  decoder=stream,
+                                  parity_indices=tuple(
+                                      order.index(key) for key in support))
+
+    def circuit(recipe):
         gadgets = (recipe.prepare_zero, recipe.syndrome_extraction,
                    recipe.syndrome_extraction, recipe.measure_z_with_syndrome)
-        return stim.Circuit(
-            cql.compiler.emit_stim(
-                [surface.gadget_contract(gadget) for gadget in gadgets]))
+        contracts = tuple(surface.gadget_contract(gadget) for gadget in gadgets)
+        layouts = []
+        for gadget in gadgets:
+            projection = cql.compiler.project_clifford(cql.compile(gadget),
+                                                       gadget=gadget.name)
+            layouts.append(
+                tuple((row.record, row.carriers)
+                      for row in projection.interface.measurements))
+        return stim.Circuit(cql.compiler.emit_stim(contracts)), layouts
 
-    decoded = circuit(True)
-    assert decoded == circuit(False)
+    decoded, layout = circuit(
+        surface.interleaved_nz_definitions(distance,
+                                           name="reversed",
+                                           on_checks=submit,
+                                           readout=correct))
+    assert (decoded,
+            layout) == circuit(surface.interleaved_nz_definitions(distance))
     assert decoded.num_measurements == 4 * (distance**2 - 1) + distance**2
     assert decoded.num_observables == 1
+
+
+def test_detector_columns_follow_compiled_streams():
+    a, b, subset, windows = (
+        cql.qec.DecoderSpec(name) for name in ("a", "b", "subset", "windows"))
+
+    def submit(records):
+        bits = tuple(records.values())
+        cql.ops.submit_syndrome(bits, decoder=windows)
+        cql.ops.decoder_corrections(decoder=windows, reset=True)
+        cql.ops.submit_syndrome(bits, decoder=a)
+        cql.ops.submit_syndrome(bits[::-1], decoder=b)
+        cql.ops.submit_syndrome(bits[:2], decoder=subset)
+
+    def readout(records, support):
+        submit(records)
+        return cql.ops.parity(*(records[name] for name in support))
+
+    recipe = surface.interleaved_nz_definitions(3,
+                                                name="two_orders",
+                                                on_checks=submit,
+                                                readout=readout)
+    profiles = tuple(
+        surface.gadget_contract(gadget)
+        for gadget in (recipe.prepare_zero, recipe.measure_z_with_syndrome))
+    natural = cql.compiler.detector_record_indices(profiles, stream="a")
+    reversed_rows = cql.compiler.detector_record_indices(profiles, stream="b")
+    permutation = (*reversed(range(8)), *reversed(range(8, 16)),
+                   *reversed(range(16, 25)))
+    assert reversed_rows == tuple(
+        tuple(sorted(permutation[i] for i in row)) for row in natural)
+    with pytest.raises(ValueError, match="select a decoder stream"):
+        cql.compiler.detector_record_indices(profiles)
+    with pytest.raises(ValueError, match="missing from the stream"):
+        cql.compiler.detector_record_indices(profiles, stream="subset")
+    with pytest.raises(ValueError, match="multiple decoding windows"):
+        cql.compiler.detector_record_indices(profiles, stream="windows")
+    # A reduced detector contract can use just the records in this stream.
+    selected = tuple(
+        replace(profile,
+                boundary=None,
+                detectors=tuple(
+                    detector
+                    for detector, support in zip(profile.detectors, rows)
+                    if set(support) <= {0, 1, 8, 9, 16, 17}))
+        for profile, rows in zip(profiles, (
+            natural[:len(profiles[0].detectors)],
+            natural[len(profiles[0].detectors):])))
+    reduced = cql.compiler.detector_record_indices(selected, stream="subset")
+    assert reduced and all(max(row) < 6 for row in reduced)
+    projection = cql.compiler.project_clifford(cql.compile(profiles[-1]))
+    assert projection.decoder_submissions["subset"] == (0, 1, 8, 9)
+
+
+def test_surface_recipe_owns_specialized_callbacks():
+    import gc
+    import weakref
+
+    default = surface.interleaved_nz_definitions(3)
+    assert surface.interleaved_nz_definitions(3) is default
+
+    def specialize():
+
+        def inspect(records):
+            pass
+
+        recipe = surface.interleaved_nz_definitions(3,
+                                                    name="temporary",
+                                                    on_checks=inspect)
+        assert surface.gadget_contract(
+            recipe.prepare_zero) is recipe.prepare_zero.contract
+        return weakref.ref(inspect)
+
+    refs = [specialize() for _ in range(3)]
+    gc.collect()
+    assert all(ref() is None for ref in refs)
 
 
 @pytest.mark.parametrize("distance", [3, 5])
@@ -136,6 +235,8 @@ def test_stim_export_validates_explicit_noise_sites_and_closed_chain(
             after_clifford_depolarization=.01))
     with pytest.raises(ValueError, match="closed single-block chain"):
         cql.compiler.emit_stim(memory.profiles[1:])
+    with pytest.raises(ValueError, match="closed single-block chain"):
+        cql.compiler.detector_record_indices(memory.profiles[1:])
     with pytest.raises(ValueError, match="projected instruction"):
         cql.compiler.emit_stim(memory.profiles,
                                depolarizations={
@@ -189,6 +290,8 @@ def test_stim_export_preserves_signed_measurements_and_affine_constants():
     graph = cql.gadgets.GadgetContractBuilder(negative_readout.interface)
     graph.detector(cql.gadgets.ProfileParity(records=(record,), constant=True))
     profiles = (cql.gadgets.GadgetContract(prepare), graph.freeze())
+    with pytest.raises(ValueError, match="zero-offset"):
+        cql.compiler.detector_record_indices(profiles)
     text = cql.compiler.emit_stim(profiles)
     # The synthetic constant bit carries the affine offset without changing
     # physical gates. The signed MPP produces one in the ideal realization.

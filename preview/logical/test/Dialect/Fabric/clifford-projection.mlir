@@ -78,6 +78,22 @@ module {
     }
     fabric.return %result : !fabric.patch<@c, @e>
   } {spec = @spec}
+  fabric.gadget @swap_records(%patch: !fabric.patch<@c, @e>)
+      -> !fabric.patch<@c, @e> {
+    %p, %a = fabric.mz %patch data [0] {record = "a"}
+        : !fabric.patch<@c, @e> -> tensor<1xi1>
+    %q, %b = fabric.mz %p data [0] {record = "b"}
+        : !fabric.patch<@c, @e> -> tensor<1xi1>
+    %pair:2 = cflow.repeat 2 iter(%x : tensor<1xi1> = %a, %y : tensor<1xi1> = %b) {
+      fabric.submit_syndrome %x, %y {decoder = @inside, round = 0 : i64}
+          : tensor<1xi1>, tensor<1xi1>
+      cflow.yield %y, %x : tensor<1xi1>, tensor<1xi1>
+    }
+    fabric.submit_syndrome %pair#0, %pair#1 {decoder = @pair, round = 0 : i64}
+        : tensor<1xi1>, tensor<1xi1>
+    fabric.submit_syndrome %pair#0 {decoder = @first, round = 0 : i64} : tensor<1xi1>
+    fabric.return %q : !fabric.patch<@c, @e>
+  } {spec = @spec}
   fabric.gadget @recursive(%patch: !fabric.patch<@c, @e>)
       -> !fabric.patch<@c, @e> {
     %next = fabric.call @recursive(%patch)

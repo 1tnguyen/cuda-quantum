@@ -29,12 +29,11 @@ import argparse
 
 import cudaq
 import cudaq.logical as cql
-from cudaq.logical.architectures import surface
 
 if __package__:
-    from .surface_experiment import run_decoded
+    from .surface_experiment import decoded_memory, run_decoded
 else:
-    from surface_experiment import run_decoded
+    from surface_experiment import decoded_memory, run_decoded
 
 
 @cudaq.kernel
@@ -48,7 +47,7 @@ def bell() -> tuple[bool, bool]:
 def main(args):
     decoder = cql.qec.DecoderSpec('bell_decoder',
                                   num_observables=2)
-    memory = surface.interleaved_nz_definitions(args.distance, decoder=decoder)
+    memory = decoded_memory(args.distance, decoder)
     results = run_decoded(bell, (), memory, args.p, args.shots)
     # Each MZ returns its own corrected bit. Unequal bits fail the Bell ZZ check.
     errors = sum(left ^ right for left, right in results)

@@ -12,6 +12,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LogicalResult.h"
 #include <cstdint>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -96,6 +97,10 @@ struct Projection {
   std::vector<ProjectionPort> inputPorts;
   std::vector<ProjectionPort> outputPorts;
   std::vector<ProjectionMeasurement> measurements;
+  /// Absolute measurement indices in each compiled stream's submission order.
+  std::map<std::string, std::vector<unsigned>> decoderSubmissions;
+  /// Stream-local submitted widths at explicit read-and-reset boundaries.
+  std::map<std::string, std::vector<size_t>> decoderResets;
   unsigned carrierCount = 0;
   unsigned measurementCount = 0;
 };

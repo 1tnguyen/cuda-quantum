@@ -837,6 +837,9 @@ class PhysicalBuilder:
         """Stream one syndrome round to the named decoder."""
         self._backend.submit_syndrome(bits, decoder=decoder, round=round)
 
+    def decoder_corrections(self, *, decoder, reset=False):
+        return self._backend.decoder_corrections(decoder=decoder, reset=reset)
+
     def decode_bit(self, bits, *, decoder, parity_indices=None, invert=False):
         """Submit terminal records and resolve their logical parity."""
         return self._backend.decode_bit(bits,

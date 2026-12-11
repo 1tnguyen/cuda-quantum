@@ -18,12 +18,15 @@ class DecoderSpec:
     assigns distinct runtime IDs to distinct names in the selected graph.
     Supply session_id only when deployment requires a fixed ID.
 
-    num_observables is the number of correction bits returned together by
-    the model. For a joint readout, gadgets issue one decode_bit per
-    observable in the model's order.
+    Each shot starts with a fresh stream. Submit records in model-column
+    order, then call decoder_corrections to read num_observables bits in model
+    row order. Reads retain the correction frame. A read with reset=True
+    returns the current frame and starts a fresh decoding window.
+    decode_bit submits a terminal packet and corrects one signed raw parity.
 
-    Syndrome measurements are submitted in gadget order. The selected target
-    supplies the CUDA-QX device kernels. The application configures the decoder.
+    The round argument is a logging tag. Automatic tags count submissions
+    within the traced body. Replaying a gadget or loop repeats those tags.
+    Packet arrival order defines the record columns, including repeated tags.
     """
 
     name: str

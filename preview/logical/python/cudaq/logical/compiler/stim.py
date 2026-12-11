@@ -54,9 +54,27 @@ def _record_parities(profiles, projections):
     return detectors, observables
 
 
-def detector_record_indices(profiles):
-    """Return absolute measurement indices for each detector of a closed gadget chain."""
+def detector_record_indices(profiles, *, stream=None):
+    """Index zero-offset detectors of a closed, single-block Clifford chain.
+
+    Calls and static repeats are expanded. Branch-dependent circuits,
+    postselection, and intermediate observables require a separate model.
+    Select a compiled stream by name when more than one receives records.
+    The chain must contain all submissions to the selected stream, in call
+    order, within a single decoding window. An offline chain with no
+    submissions uses physical measurement order.
+    """
+    from cudaq.logical.gadgets import GadgetContract
+
     profiles = tuple(profiles)
+    if any(not isinstance(p, GadgetContract) for p in profiles):
+        raise TypeError(
+            "detector_record_indices requires GadgetContract values")
+    if any(p.success for p in profiles) or any(
+            p.observables for p in profiles[:-1]):
+        raise ValueError(
+            "detector records require a chain without postselection or intermediate observables"
+        )
     projections = [
         project_clifford(compile(p), gadget=p.gadget.name) for p in profiles
     ]
@@ -75,6 +93,41 @@ def detector_record_indices(profiles):
     if any(constant for _, constant in detectors):
         raise ValueError(
             "decoder measurement indices require zero-offset detector parities")
+    streams = {name for p in projections for name in p.decoder_submissions}
+    if stream is None and streams:
+        if len(streams) != 1:
+            raise ValueError("select a decoder stream by name from " +
+                             repr(sorted(streams)))
+        stream, = streams
+    if stream is not None:
+        if stream not in streams:
+            raise ValueError(f"unknown decoder stream {stream!r}")
+        columns = {}
+        reset_at = []
+        offset = 0
+        for projection in projections:
+            reset_at.extend(
+                len(columns) + position
+                for position in projection.decoder_resets.get(stream, ()))
+            for local in projection.decoder_submissions.get(stream, ()):
+                index = offset + local
+                if index in columns:
+                    raise ValueError(
+                        f"duplicate measurement submission to stream {stream!r}"
+                    )
+                columns[index] = len(columns)
+            offset += len(projection.interface.measurements)
+        if any(0 < end < len(columns) for end in reset_at):
+            raise ValueError("detector records span multiple decoding windows")
+        try:
+            return tuple(
+                tuple(sorted(columns[i]
+                             for i in support))
+                for support, _ in detectors)
+        except KeyError as exc:
+            raise ValueError(
+                "a detector uses a measurement missing from the stream"
+            ) from exc
     return tuple(tuple(sorted(indices)) for indices, _ in detectors)
 
 

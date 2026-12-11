@@ -16,6 +16,38 @@ import cudaq_qec as qec
 import cudaq_edem as edem
 
 
+def memory_partition(name):
+    """The memory model receives X checks, Z checks, then terminal data."""
+    if name.startswith("sx"):
+        return 0
+    if name.startswith("sz"):
+        return 1
+    if name.startswith("data"):
+        return 2
+    raise ValueError(f"unknown surface measurement {name!r}")
+
+
+def memory_gadgets(distance, stream):
+    """Submit checks by partition, preserving circuit order within each partition."""
+
+    def submit(records):
+        order = sorted(records, key=memory_partition)
+        cql.ops.submit_syndrome(tuple(records[name] for name in order),
+                                decoder=stream)
+
+    def correct(records, support):
+        order = tuple(records)
+        return cql.ops.decode_bit(tuple(records[key] for key in order),
+                                  decoder=stream,
+                                  parity_indices=tuple(
+                                      order.index(key) for key in support))
+
+    return surface.interleaved_nz_definitions(distance,
+                                              name=stream.name,
+                                              on_checks=submit,
+                                              readout=correct)
+
+
 def compile_memory(distance, rounds):
     """Compile a logical-Z memory experiment for a distance-d surface code.
 
@@ -31,10 +63,8 @@ def compile_memory(distance, rounds):
             q = cql.idle(q, rounds=1)
         return cql.measure_z(q)
 
-    # The recipe bundles the rotated surface code, its qubit coordinates, and
-    # three GadgetDefinitions using the interleaved N/Z extraction schedule.
-    # decoded=True makes all three gadgets share one whole-shot decoder.
-    recipe = surface.interleaved_nz_definitions(distance, decoded=True)
+    stream = cql.qec.DecoderSpec("memory")
+    recipe = memory_gadgets(distance, stream)
 
     # Give the QEC compiler implementations for prepare_zero, idle (one round),
     # and measure_z. The QECArchitecture pairs these link roots with the code's
@@ -91,7 +121,12 @@ def compile_memory(distance, rounds):
     return physical, contracts
 
 
-def decoder_config(contracts, p_cnot, *, session_id, decoder="multi_error_lut"):
+def decoder_config(contracts,
+                   p_cnot,
+                   *,
+                   session_id,
+                   stream="memory",
+                   decoder="multi_error_lut"):
     """Build the CUDA-Q QEC sparse decoder inputs from the gadget EDEMs."""
 
     def cx_faults(occurrence, contract, projection):
@@ -126,12 +161,13 @@ def decoder_config(contracts, p_cnot, *, session_id, decoder="multi_error_lut"):
     config.syndrome_size = len(checks)
     # H and O share fault columns with the prior. Each row lists the faults
     # that flip that detector or logical observable. D uses a different set
-    # of columns indexed by the raw measurement records in circuit order.
+    # of columns indexed by the records in the order submitted to the stream.
     config.H_sparse = qec.d_sparse(checks)
     config.O_sparse = qec.d_sparse(observables)
     config.error_rate_vec = list(prior.probabilities)
+
     config.D_sparse = qec.d_sparse(
-        cql.compiler.detector_record_indices(contracts))
+        cql.compiler.detector_record_indices(contracts, stream=stream))
     if decoder == "multi_error_lut":
         config.decoder_custom_args = {"lut_error_depth": 2}
     elif decoder == "nv-qldpc-decoder":
@@ -156,9 +192,9 @@ def run(args):
         cudaq.set_target("stim")
     cudaq.set_random_seed(args.seed)
     physical, contracts = compile_memory(args.distance, args.rounds)
-    # The memory recipe uses one stream. Configure its model at the ID
+    # This experiment assigns one stream to the memory. Configure its model at the ID
     # assigned to that stream in the executable.
-    session_id, = physical.decoder_sessions.values()
+    session_id = physical.decoder_sessions["memory"]
     configuration = decoder_config(contracts,
                                    args.p_cnot,
                                    session_id=session_id,

@@ -491,7 +491,18 @@ private:
         .Case<ParityOp, XorOp>([](auto) {})
         // The detector model describes faults before decoding. Submissions
         // have no carrier action and the outcome map gives the raw parity.
-        .Case<SubmitSyndromeOp, DecodeBitOp>([](auto) {})
+        .Case<SubmitSyndromeOp, DecodeBitOp>([&](auto o) {
+          if (projection)
+            captureSubmission(o, o.getDecoder());
+        })
+        .Case<DecoderCorrectionsOp>([&](auto o) {
+          if (!projection)
+            return;
+          std::string name = o.getDecoder().str();
+          auto &records = projection->decoderSubmissions[name];
+          if (o.getReset())
+            projection->decoderResets[name].push_back(records.size());
+        })
         .Case<AllZeroOp>([&](auto op) {
           auto tensor = dyn_cast<RankedTensorType>(op.getBits().getType());
           if (!tensor || tensor.getRank() != 1 || tensor.isDynamicDim(0) ||
@@ -635,6 +646,29 @@ private:
     op->emitError("fabric-to-stim projection requires a stable record name");
     hadError = true;
     return false;
+  }
+
+  void captureSubmission(Operation *op, StringRef decoder) {
+    auto &indices = projection->decoderSubmissions[decoder.str()];
+    auto append = [&](unsigned start, unsigned count) {
+      for (unsigned i = 0; i < count; ++i)
+        indices.push_back(start + i);
+    };
+    for (Value value : op->getOperands()) {
+      if (auto it = dataMeas.find(value); it != dataMeas.end())
+        append(it->second.firstAbs, it->second.count);
+      else if (auto it = syndromeMap.find(value); it != syndromeMap.end()) {
+        append(it->second.sxFirstAbs, it->second.nSx);
+        append(it->second.szFirstAbs, it->second.nSz);
+      } else if (auto it = productMeas.find(value); it != productMeas.end())
+        indices.push_back(it->second);
+      else {
+        op->emitOpError(
+            "cannot resolve submitted operand to raw measurement records");
+        hadError = true;
+        return;
+      }
+    }
   }
 
   void captureProjectionMeasurements() {
@@ -799,10 +833,19 @@ private:
   }
 
   void propagateData(Value from, Value to) {
+    if (auto product = productMeas.find(from); product != productMeas.end()) {
+      unsigned index = product->second;
+      productMeas[to] = index;
+    } else {
+      // Formals and loop arguments reuse SSA identities on the next visit.
+      productMeas.erase(to);
+    }
     auto it = dataMeas.find(from);
     if (it != dataMeas.end()) {
       DataMeasRecords rec = it->second;
       dataMeas[to] = std::move(rec);
+    } else {
+      dataMeas.erase(to);
     }
   }
 
@@ -1834,53 +1877,54 @@ private:
     activeCallables.erase(callee);
   }
 
-  void emitRepeat(qlx::cflow::RepeatOp op) {
-    std::int64_t count = op.getCount();
-    auto &body = op.getBody().front();
-    auto inits = op.getInits();
+  // Loop-carried SSA values are assigned simultaneously. A yield can refer to
+  // any of the block arguments we are about to overwrite, including the same
+  // argument more than once. Snapshot just the carried entries in each map.
+  template <typename Metadata>
+  static void bindCarriedValues(llvm::DenseMap<Value, Metadata> &map,
+                                ValueRange sources, ValueRange destinations) {
+    if (map.empty())
+      return;
+    SmallVector<std::optional<Metadata>, 2> snapshot;
+    snapshot.reserve(sources.size());
+    for (Value source : sources) {
+      auto found = map.find(source);
+      if (found == map.end())
+        snapshot.emplace_back(std::nullopt);
+      else
+        snapshot.emplace_back(found->second);
+    }
+    for (auto [dest, value] : llvm::zip_equal(destinations, snapshot)) {
+      if (value)
+        map[dest] = std::move(*value);
+      else
+        map.erase(dest);
+    }
+  }
 
-    // Initialize block args from the inits (patch/syndrome/data-bits
-    // metadata propagation).
-    auto seed = [&](ValueRange sources) {
-      for (auto [src, arg] : llvm::zip(sources, body.getArguments())) {
-        propagatePatch(src, arg);
-        propagateSyndrome(src, arg);
-        propagateData(src, arg);
-      }
+  void emitRepeat(qlx::cflow::RepeatOp op) {
+    Block &body = op.getBody().front();
+    ValueRange carried = op.getInits();
+    auto bind = [&](ValueRange destinations) {
+      bindCarriedValues(patchMap, carried, destinations);
+      bindCarriedValues(syndromeMap, carried, destinations);
+      bindCarriedValues(dataMeas, carried, destinations);
+      bindCarriedValues(productMeas, carried, destinations);
     };
 
-    // Unroll.
-    SmallVector<Value> lastYielded(inits.begin(), inits.end());
-    for (std::int64_t iter = 0; iter < count; ++iter) {
-      seed(lastYielded);
-      SmallVector<Value> thisYielded;
+    for (uint64_t iter = 0, count = op.getCount(); iter < count; ++iter) {
+      bind(body.getArguments());
       if (projection)
         instancePath.push_back((Twine("__qlx_repeat") +
                                 Twine(currentOperationOrdinal) + "_" +
                                 Twine(iter))
                                    .str());
-      unsigned ordinal = 0;
-      for (Operation &bodyOp : body) {
-        if (auto y = dyn_cast<qlx::cflow::YieldOp>(&bodyOp)) {
-          for (Value v : y.getOperands())
-            thisYielded.push_back(v);
-          break;
-        }
-        emitOp(&bodyOp, ordinal++);
-      }
+      walkBlock(body);
       if (projection)
         instancePath.pop_back();
-      // For the next iteration, we re-read metadata off the yielded
-      // block-arg values, which reflect the state after this iteration.
-      lastYielded.assign(thisYielded.begin(), thisYielded.end());
+      carried = body.getTerminator()->getOperands();
     }
-
-    // Wire repeat results from the last iteration.
-    for (auto [res, yielded] : llvm::zip(op.getResults(), lastYielded)) {
-      propagatePatch(yielded, res);
-      propagateSyndrome(yielded, res);
-      propagateData(yielded, res);
-    }
+    bind(op.getResults());
   }
 
   void emitIf(qlx::cflow::IfOp op) {

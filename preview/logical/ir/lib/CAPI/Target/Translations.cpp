@@ -125,6 +125,12 @@ MlirLogicalResult qlxProjectCliffordJson(MlirModule module,
     }
     return result;
   };
+  llvm::json::Object submissions;
+  for (const auto &[stream, indices] : projection->decoderSubmissions)
+    submissions[stream] = llvm::json::Array(indices);
+  llvm::json::Object resets;
+  for (const auto &[stream, offsets] : projection->decoderResets)
+    resets[stream] = llvm::json::Array(offsets);
   llvm::json::Array measurements;
   for (const auto &record : projection->measurements)
     measurements.push_back(
@@ -142,6 +148,8 @@ MlirLogicalResult qlxProjectCliffordJson(MlirModule module,
                          {"inputs", ports(projection->inputPorts)},
                          {"outputs", ports(projection->outputPorts)},
                          {"measurements", std::move(measurements)},
+                         {"decoder_submissions", std::move(submissions)},
+                         {"decoder_resets", std::move(resets)},
                          {"carrier_count", projection->carrierCount}});
   std::string out;
   llvm::raw_string_ostream stream(out);

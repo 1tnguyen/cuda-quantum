@@ -29,16 +29,20 @@ class _Readout:
 
 
 def _measurement_layout(layers, gadgets):
-    """Resolve detector and observable parities to absolute stream indices."""
+    """Resolve parities and ordered stream submissions to circuit measurement indices."""
     # Look up each named record's position within one execution of its gadget.
     # Repeated SEC calls use the same lookup at different positions in the shot.
     manifests = {}
     for gadget in gadgets:
         projection = cql.compiler.project_clifford(cql.compile(gadget.contract))
-        manifests[gadget] = projection.record_indices, len(
-            projection.interface.measurements)
+        manifests[gadget] = (projection.record_indices,
+                             len(projection.interface.measurements),
+                             projection.decoder_submissions)
+        if projection.decoder_resets:
+            raise ValueError("whole-shot network models require a single decoding window")
 
     detectors, reads = [], []
+    submissions = {}
     offset = 0
     live = []
     for layer in layers:
@@ -53,7 +57,9 @@ def _measurement_layout(layers, gadgets):
                 live.append(next(inputs))
                 continue
             contract = gadget.contract
-            indices, count = manifests[gadget]
+            indices, count, streams = manifests[gadget]
+            for name, local in streams.items():
+                submissions.setdefault(name, []).extend(offset + i for i in local)
             # Each prep starts a wire. A one-patch SEC consumes one table,
             # while the CX takes both tables in control, target order.
             incoming = {port: next(inputs) for port in gadget.inputs}
@@ -92,12 +98,12 @@ def _measurement_layout(layers, gadgets):
                 reads.append(
                     _Readout(offset, offset + count, len(detectors), support))
             offset += count
-    return detectors, reads
+    return detectors, reads, submissions
 
 
 def measurement_maps(layers, gadgets):
     """Return detector and raw readout maps in gadget execution order."""
-    detectors, reads = _measurement_layout(layers, gadgets)
+    detectors, reads, _ = _measurement_layout(layers, gadgets)
     start = reads[0].start
     return (detectors, [[i - start for i in r.support] for r in reads],
             reads[-1].end - start)
@@ -146,7 +152,7 @@ def decoder_configuration(layers,
     # columns that flip the same detectors and logical observables.
     independent, _ = edem.coalesce_dem_columns(
         edem.factorize_dem(edem.project_DEM(model)))
-    detectors, reads = _measurement_layout(layers, gadgets)
+    detectors, reads, submissions = _measurement_layout(layers, gadgets)
     if measurement_map is not None:
         if len(measurement_map) != reads[-1].end:
             raise ValueError(
@@ -170,6 +176,17 @@ def decoder_configuration(layers,
             return indices
 
         detectors = [raw_row(row) for row in detectors]
+
+    if len(submissions) != 1:
+        raise ValueError("whole-shot network configuration requires one compiled decoder stream")
+    submitted, = submissions.values()
+    columns = {record: column for column, record in enumerate(submitted)}
+    if len(columns) != len(submitted):
+        raise ValueError("duplicate record in whole-shot decoder submissions")
+    try:
+        detectors = [sorted(columns[i] for i in row) for row in detectors]
+    except KeyError as exc:
+        raise ValueError(f"detector uses unsubmitted measurement {exc.args[0]}") from exc
 
     # Coalescing produces one fault port and one row block per output kind.
     # H and O use the same columns as the independent fault probabilities.

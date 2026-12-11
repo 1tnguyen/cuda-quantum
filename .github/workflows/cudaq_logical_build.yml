@@ -458,23 +458,6 @@ jobs:
           uv pip install "pytest>=7.0" "virtualenv>=20"
           python -m pytest docker/test/installer/test_install_logical_wheel.py -v
 
-      - name: Download the realtime memory decoder
-        id: qec
-        if: needs.resolve.outputs.arch == 'x86_64' && needs.resolve.outputs.python_tag == '311'
-        uses: ./.github/actions/download-qec-nightly
-
-      - name: Install the CPU decoder alongside the candidate wheels
-        if: steps.qec.outputs.directory != ''
-        shell: bash
-        env:
-          QEC_WHEELS: ${{ steps.qec.outputs.directory }}
-          CUDA_MAJOR: ${{ steps.qec.outputs.cuda-major }}
-          CUDAQ_DEFAULT_SIMULATOR: stim
-        run: |
-          uv pip install "custabilizer-cu$CUDA_MAJOR"
-          uv pip install --no-deps "$QEC_WHEELS"/*.whl
-          python -c 'import cudaq_qec'
-
       - name: Run cudaq.logical Python tests
         shell: bash
         timeout-minutes: 30
@@ -507,3 +490,51 @@ jobs:
           name: qlx-schedule-dumps-${{ inputs.runtime_artifact_name }}
           path: ${{ runner.temp }}/qlx-schedule-dumps
           if-no-files-found: ignore
+
+  decoder-integration:
+    name: Test decoded memory with the candidate Logical wheel
+    needs: [build, resolve]
+    if: needs.resolve.outputs.arch == 'x86_64' && needs.resolve.outputs.python_tag == '311'
+    runs-on: linux-amd64-cpu8
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CUDAQ_DEFAULT_SIMULATOR: stim
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.wheel_name }}
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.runtime_artifact_name }}
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cudaq_edem-*
+          path: dist
+          merge-multiple: true
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          python-version: ${{ needs.resolve.outputs.python_version }}
+          activate-environment: true
+      - name: Install the candidate runtime and Logical wheels
+        env:
+          CUDAQ_VERSION: ${{ inputs.cudaq_version }}
+          LOGICAL_VERSION: ${{ needs.build.outputs.logical_version }}
+        run: |
+          uv pip install -f dist "cudaq-core==$CUDAQ_VERSION" "cudaq-logical==$LOGICAL_VERSION" dist/cuda_quantum_cu*.whl "stim>=1.16,<2" pytest
+      - id: qec
+        uses: ./.github/actions/download-qec-nightly
+      - name: Exercise decoded memory and joint readout
+        env:
+          QEC_WHEELS: ${{ steps.qec.outputs.directory }}
+          CUDA_MAJOR: ${{ steps.qec.outputs.cuda-major }}
+        run: |
+          uv pip install "custabilizer-cu$CUDA_MAJOR"
+          uv pip install --no-deps "$QEC_WHEELS"/*.whl
+          python -c 'import cudaq_qec'
+          suite=preview/logical/python/tests/cudaq/logical
+          python -m pytest "$suite/test_surface_memory_realtime.py" "$suite/test_run_physical.py::test_joint_corrections_and_window_lifetime"

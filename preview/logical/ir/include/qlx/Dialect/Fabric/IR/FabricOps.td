@@ -1434,18 +1434,28 @@ def Fabric_SubmitSyndromeOp : Fabric_Op<"submit_syndrome",
   let hasVerifier = 1;
 }
 
+def Fabric_DecoderCorrectionsOp : Fabric_Op<"decoder_corrections", []> {
+  let summary = "read the stream's corrections in observable order";
+  let arguments = (ins FlatSymbolRefAttr:$decoder,
+                       OptionalAttr<I64Attr>:$decoder_num_observables,
+                       DefaultValuedAttr<BoolAttr, "false">:$reset);
+  let results = (outs Variadic<I1>:$corrections);
+  let assemblyFormat = "attr-dict `:` type($corrections)";
+  let hasVerifier = 1;
+}
+
 def Fabric_DecodeBitOp : Fabric_Op<"decode_bit", []> {
   let summary = "return a decoder-corrected logical measurement";
   let description = [{
     Submits all terminal measurement bits to the named decoder.
-    The operand is a measurement bundle or a single `i1` measurement.
+    Operands are measurement bundles or scalar bits, flattened in operand order.
     `parity_indices` selects the bits whose XOR gives the raw logical
     measurement. Omitting it selects all bits.
     The `i1` result is the XOR of that parity, `invert`, and the decoder's
     correction for the observable.
   }];
   let arguments = (ins
-    AnyTypeOf<[AnyRankedTensor, I1]>:$data_bits,
+    Variadic<AnyTypeOf<[AnyRankedTensor, I1]>>:$data_bits,
     FlatSymbolRefAttr:$decoder,
     OptionalAttr<DenseI64ArrayAttr>:$parity_indices,
     DefaultValuedAttr<BoolAttr, "false">:$invert

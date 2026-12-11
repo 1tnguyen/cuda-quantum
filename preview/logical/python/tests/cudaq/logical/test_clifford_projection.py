@@ -181,10 +181,55 @@ def test_nested_repeats_expand_distinct_invocation_paths_and_reject_dynamic_cont
         assert [row["index"] for row in result["measurements"]
                ] == list(range(4))
         assert len({row["record"] for row in result["measurements"]}) == 4
+        # The same SSA operand in a repeated callee denotes a new measurement
+        # at each invocation. Its fixed round tag repeats with the gadget.
+        measure = ir.SymbolTable(module.operation)["measure"]
+        product, ret = measure.regions[0].blocks[0].operations
+        with ir.InsertionPoint(ret), ir.Location.unknown(context):
+            ir.Operation.create("fabric.submit_syndrome",
+                                operands=[product.results[-1]],
+                                attributes={
+                                    "decoder":
+                                        ir.FlatSymbolRefAttr.get("stream"),
+                                    "round":
+                                        ir.IntegerAttr.get(
+                                            ir.IntegerType.get_signless(64), 0),
+                                    "operandSegmentSizes":
+                                        ir.DenseI32ArrayAttr.get([1, 0]),
+                                })
+        module.operation.verify()
+        submitted = json.loads(
+            _qlxRuntime.project_clifford_json(module, "repeated"))
+        assert submitted["decoder_submissions"] == {"stream": [0, 1, 2, 3]}
         with pytest.raises(RuntimeError, match="recursive executable call"):
             _qlxRuntime.project_clifford_json(module, "recursive")
         with pytest.raises(RuntimeError, match="conditional control flow"):
             _qlxRuntime.project_clifford_json(module, "dynamic")
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3])
+def test_repeat_swaps_measurement_records_simultaneously(count):
+    text = (Path(__file__).resolve().parents[4] /
+            "test/Dialect/Fabric/clifford-projection.mlir").read_text()
+    with ir.Context() as context:
+        module = ir.Module.parse(text, context=context)
+        gadget = ir.SymbolTable(module.operation)["swap_records"]
+        repeat, = (op for op in gadget.regions[0].blocks[0].operations
+                   if op.operation.name == "cflow.repeat")
+        repeat.attributes["count"] = ir.IntegerAttr.get(
+            ir.IntegerType.get_signless(64), count)
+        module.operation.verify()
+        result = json.loads(
+            _qlxRuntime.project_clifford_json(module, "swap_records"))
+    pair = [0, 1]
+    inside = []
+    for _ in range(count):
+        inside.extend(pair)
+        pair.reverse()
+    submissions = result["decoder_submissions"]
+    assert submissions.get("inside", []) == inside
+    assert submissions["pair"] == pair
+    assert submissions["first"] == pair[:1]
 
 
 def test_preparation_and_destructive_readout_have_different_boundaries():

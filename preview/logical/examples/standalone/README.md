@@ -54,10 +54,12 @@ Its `00_verify_gadget.py` introduces verification of one authored gadget;
 
 ## Surface memory with in-shot decoding
 
-`09_realtime_surface_memory.py` prepares a logical zero, stores it for the
+`realtime_surface_memory.py` prepares a logical zero, stores it for the
 requested number of extraction rounds, and measures logical Z. Preparation
-and readout each include one extraction. The selected surface-code gadgets
-supply the measurement stream and detector contracts. EDEM composes the gadget
+and readout each include one extraction. The surface-code gadgets define the named measurements,
+logical parity support, and detector contracts. The example assigns one stream
+to the memory and submits X checks followed by Z checks in every round. Its
+decoder matrix uses that same order, followed by the terminal data. EDEM composes the gadget
 models and projects their fault effects onto detectors and logical observables.
 CUDA-Q QEC consumes the resulting sparse matrices and fault probabilities and returns
 the correction inside the shot. The example reports the number of corrected
@@ -69,9 +71,9 @@ Remote submissions default to the `nv-qldpc-decoder` GPU plugin.
 Use `--decoder` to select a decoder supported by your target.
 
 ```bash
-python3 09_realtime_surface_memory.py --target stim --distance 3 --rounds 4 --shots 100
-python3 09_realtime_surface_memory.py --target quantinuum --emulate --machine Helios-1SC --shots 10
-python3 09_realtime_surface_memory.py --target quantinuum --machine "$MACHINE" --project "$PROJECT" --distance 3 --rounds 3 --max-cost 6 --shots 1
+python3 realtime_surface_memory.py --target stim --distance 3 --rounds 4 --shots 100
+python3 realtime_surface_memory.py --target quantinuum --emulate --machine Helios-1SC --shots 10
+python3 realtime_surface_memory.py --target quantinuum --machine "$MACHINE" --project "$PROJECT" --distance 3 --rounds 3 --max-cost 6 --shots 1
 ```
 
 The remote command requires a machine and account with support for the selected

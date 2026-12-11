@@ -23,6 +23,7 @@ __all__ = [
     "cz",
     "discard",
     "consume",
+    "decoder_corrections",
     "decode_bit",
     "submit_syndrome",
     "delay",

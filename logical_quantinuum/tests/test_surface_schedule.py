@@ -12,6 +12,7 @@ from cudaq.logical.architectures import surface
 
 from logical_quantinuum.bell_experiment import bell
 from logical_quantinuum.ghz_patchwork_experiment import ghz_surgery, zz_surgery
+from logical_quantinuum.surface_experiment import decoded_memory
 from logical_quantinuum.surface_schedule import record_layers, scheduled_protocol, surface_layers
 import cudaq.logical as cql
 
@@ -49,7 +50,7 @@ def test_parallel_gates_share_a_boundary_and_spectators_extract():
 
 def test_patchwork_executes_the_same_seams_and_records_as_the_model():
     decoder = cql.qec.DecoderSpec('test_decoder', num_observables=3)
-    memory = surface.interleaved_nz_definitions(3, decoder=decoder)
+    memory = decoded_memory(3, decoder)
     seams = tuple(
         zz_surgery(memory.code, 3, bottom=bottom, decoder=decoder)
         for bottom in (False, True))
@@ -108,3 +109,30 @@ def test_memory_links_decoder_kernels_for_active_target():
         assert quantinuum == simulation
     finally:
         cudaq.reset_target()
+
+
+def test_network_decoder_uses_compiled_packet_order():
+    import yaml
+    import cudaq_qec as qec
+    from logical_quantinuum.gadget_network import decoder_configuration
+
+    stream = cql.qec.DecoderSpec("reordered")
+
+    def submit(records):
+        cql.ops.submit_syndrome(tuple(reversed(records.values())), decoder=stream)
+
+    def readout(records, support):
+        submit(records)
+        flip, = cql.ops.decoder_corrections(decoder=stream)
+        return cql.ops.xor(cql.ops.parity(*(records[key] for key in support)), flip)
+
+    recipe = surface.interleaved_nz_definitions(3, name=stream.name,
+                                                on_checks=submit, readout=readout)
+    gadgets = (recipe.prepare_zero, recipe.measure_z_with_syndrome)
+    contracts = tuple(g.contract for g in gadgets)
+    noise = cql.compiler.IndependentCXDepolarizingNoise(probability=.001)
+    model = cql.analysis.derive_edem_chain(contracts, noise=noise)
+    config = decoder_configuration([(g,) for g in gadgets], gadgets, model)
+    decoder, = yaml.safe_load(config)["decoders"]
+    assert decoder["D_sparse"] == qec.d_sparse(
+        cql.compiler.detector_record_indices(contracts, stream=stream.name))

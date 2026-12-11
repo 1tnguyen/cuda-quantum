@@ -1097,13 +1097,14 @@ private:
               qlx::fabric::ResetOp, qlx::fabric::IdleOp, qlx::fabric::TickOp,
               qlx::fabric::TransformBeginOp, qlx::fabric::TransformEndOp,
               qlx::fabric::MzOp, qlx::fabric::ParityOp, qlx::fabric::AllZeroOp,
-              qlx::fabric::SubmitSyndromeOp, qlx::fabric::DecodeBitOp,
-              qlx::fabric::XorOp, qlx::fabric::AllFalseOp,
-              qlx::event::SelectionOp, qlx::fabric::ProduceResourceOp,
-              qlx::fabric::ResourceRequestOp, qlx::event::AwaitOp,
-              qlx::fabric::UnpackResourceOp, qlx::fabric::PackResourceOp,
-              qlx::fabric::DiscardResourceOp, qlx::fabric::MeasureProductOp,
-              qlx::fabric::MppOp, qlx::fabric::RotateProductOp,
+              qlx::fabric::SubmitSyndromeOp, qlx::fabric::DecoderCorrectionsOp,
+              qlx::fabric::DecodeBitOp, qlx::fabric::XorOp,
+              qlx::fabric::AllFalseOp, qlx::event::SelectionOp,
+              qlx::fabric::ProduceResourceOp, qlx::fabric::ResourceRequestOp,
+              qlx::event::AwaitOp, qlx::fabric::UnpackResourceOp,
+              qlx::fabric::PackResourceOp, qlx::fabric::DiscardResourceOp,
+              qlx::fabric::MeasureProductOp, qlx::fabric::MppOp,
+              qlx::fabric::RotateProductOp,
               qlx::fabric::ResourceRotateProductOp, qlx::fabric::RetryOp,
               qlx::fabric::SuccessOp>(operation))
         continue;
@@ -5616,8 +5617,8 @@ private:
         projected[allZero.getResult()] = PhysicalGroup{result->getResult(0)};
         continue;
       }
-      if (isa<qlx::fabric::SubmitSyndromeOp, qlx::fabric::DecodeBitOp>(
-              operation)) {
+      if (isa<qlx::fabric::SubmitSyndromeOp, qlx::fabric::DecoderCorrectionsOp,
+              qlx::fabric::DecodeBitOp>(operation)) {
         SmallVector<Value> records;
         for (Value operand : operation.getOperands()) {
           auto group = projected.find(operand);
@@ -5625,18 +5626,16 @@ private:
             return operation.emitOpError("missing physical decoder input");
           llvm::append_range(records, group->second.values());
         }
-        bool decode = isa<qlx::fabric::DecodeBitOp>(operation);
+        StringRef mnemonic = operation.getName().stripDialect();
         NamedAttrList attrs(operation.getAttrs());
         attrs.erase("operandSegmentSizes");
-        attrs.set("event_id",
-                  nextEvent(decode ? "decode_bit" : "submit_syndrome"));
+        attrs.set("event_id", nextEvent(mnemonic));
         Operation *physical = createGeneric(
-            builder, operation.getLoc(),
-            decode ? "phys.decode_bit" : "phys.submit_syndrome", records,
+            builder, operation.getLoc(), ("phys." + mnemonic).str(), records,
             operation.getResultTypes(), attrs.getAttrs());
-        if (decode)
-          projected[operation.getResult(0)] =
-              PhysicalGroup{physical->getResult(0)};
+        for (auto [source, target] :
+             llvm::zip(operation.getResults(), physical->getResults()))
+          projected[source] = PhysicalGroup{target};
         continue;
       }
       if (auto xored = dyn_cast<qlx::fabric::XorOp>(operation)) {

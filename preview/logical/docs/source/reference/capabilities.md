@@ -94,6 +94,17 @@ emit the same operations. Omitting `parity_indices` takes the parity of all
 terminal records. The decoder receives every terminal record, including
 records outside the logical support.
 
+The interleaved surface recipe exposes named check and terminal measurements
+in circuit order. A composed protocol can supply `on_checks(records)` and
+`readout(records, support)` under a distinct gadget name. The callbacks choose
+the stream and its operand order. The terminal support contains the names of
+the measurements whose parity gives the raw logical bit. The standalone memory
+example submits X checks before Z checks. The native Clifford projection
+resolves each compiled submission to its measurement indices. For a closed
+single-block chain, `detector_record_indices(contracts, stream="memory")`
+uses those indices for the columns of the model's detector matrix. The helper
+requires zero-offset detector parities and static Clifford control flow.
+
 Submissions and readouts with the same stream name share decoder state.
 After physical compilation, use `physical.decoder_sessions[stream.name]`
 as the ID when configuring that stream’s CUDA-Q QEC model.
@@ -101,8 +112,9 @@ For a model that jointly predicts flips of two observables, set
 `num_observables=2` on the `DecoderSpec`. Supply one `decode_bit` per observable
 in the model's order and in the same control-flow block after gadget inlining.
 Both terminal measurements must reach the decoder before either corrected bit
-can be used. A gadget's affine outcome map identifies the raw signed observable
-used to configure the model.
+can be used. Model builders can read `contract.observables[i].parity.records`
+and `.constant` for the raw support and sign of observable `i`. The Boolean
+returned by the gadget includes the runtime correction.
 
 The Quake lowering calls the CUDA-Q QEC kernels `reset_decoder`,
 `enqueue_syndromes` and `get_corrections`. Each referenced decoder resets at
@@ -112,10 +124,11 @@ its branch. Express parities of input records in the decoder's
 measurement-to-detector map.
 
 **How Logical links a CUDA-Q QEC device kernel.** For a single observable,
-`GraphLowering::lowerDecodeBit` emits a Quake call to
+the CUDA-Q QEC adapter emits a Quake call to
 `@cudaq_qec.get_corrections(session_id, 1, false)`. The arguments identify
 the decoder session, request one correction bit, and retain the session state.
-Quake lowering declares the callee, and `Build.to_quake()` links its implementation.
+The adapter declares the callee, loads its correction bits and frees the returned buffer.
+`Build.to_quake()` links the implementation for the active target.
 
 CUDA-Q QEC exposes the C++ `__qpu__` kernel through its Python bindings.
 Its target callback loads the device library for the selected target and then
@@ -131,7 +144,15 @@ and unpacks the reply into correction bits. The Logical kernel XORs the
 corresponding bit with the raw logical parity to produce the readout.
 [Quantinuum device kernel](https://github.com/NVIDIA/cudaq-qec/blob/main/libs/qec/lib/realtime/quantinuum/quantinuum_device.cpp).
 
-The standalone example `09_realtime_surface_memory.py` runs this workflow
+For overlapping observables, submit the terminal measurements once with
+`ops.submit_syndrome`. Read `ops.decoder_corrections(decoder=stream)` and XOR
+each correction with its corresponding signed raw parity. Gadget outcome maps
+expose that raw support and sign for model construction. Feed-forward consumes
+the corrected runtime bit. Streams start fresh on each shot. A read retains the
+stream by default, and `reset=True` starts a fresh window after the read.
+Repeated calls to a gadget replay its round tags. These diagnostic tags can repeat. Submission order defines the columns of the detector matrix.
+
+The standalone example `realtime_surface_memory.py` runs this workflow
 from a P0 logical program.
 
 **A CUDA-Q kernel returns measured bits.** A `@cudaq.kernel` compiled for a

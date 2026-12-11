@@ -70,7 +70,7 @@ def run_memory(distance, rounds, shots, p, seed, directory=None):
     chain = edem.compose_chain([models[c.gadget] for c in contracts])
     dem, _ = edem.coalesce_dem_columns(
         edem.factorize_dem(edem.project_DEM(chain)))
-    detectors = cql.compiler.detector_record_indices(contracts)
+    detectors = cql.compiler.detector_record_indices(contracts, stream="helix")
 
     # 3. Execute the same compiled gadget calls used to build the decoder.
     physical = cql.compile(encoded,
@@ -117,8 +117,8 @@ def run_memory(distance, rounds, shots, p, seed, directory=None):
 
 def memory_device(distance):
     """Bind the Helix preparation, extraction and readout circuits to one block."""
-    decoders = tuple(cql.qec.DecoderSpec(f"logical_{i}") for i in range(2))
-    code, gadgets = memory_gadgets(distance, decoders)
+    stream = cql.qec.DecoderSpec("helix", num_observables=2)
+    code, gadgets = memory_gadgets(distance, stream)
     architecture = cql.devices.QECArchitecture("helix_memory",
                                                code.default_encoding,
                                                link_roots=gadgets)
@@ -165,7 +165,7 @@ def helix_checks(distance):
     return n, hx, hz, lx, lz
 
 
-def memory_gadgets(distance, decoders):
+def memory_gadgets(distance, stream):
     """Build the preparation, storage and destructive readout of one two-logical block."""
     # Table I gives the CSS stabilizers and the two logical X and Z supports.
     n, hx, hz, lx, lz = helix_checks(distance)
@@ -264,8 +264,7 @@ def memory_gadgets(distance, decoders):
                 else:
                     raise ValueError(
                         "expected a weight-four or weight-eight Helix check")
-        for decoder in decoders:
-            ops.submit_syndrome(bits, decoder=decoder)
+        ops.submit_syndrome(bits, decoder=stream)
         return block
 
     frame = tuple(range(code.block.size))
@@ -311,21 +310,13 @@ def memory_gadgets(distance, decoders):
                 block, bit = ops.mz(carrier(block, layout[i]),
                                     record=f"data{i}")
                 data.append(bit)
-            measured = []
-            for support, decoder in zip(lx, decoders, strict=True):
-                # Both sessions see exactly the same records. Each returns one
-                # correction bit for its own logical observable on this patch.
-                ops.submit_syndrome(data[:-1], decoder=decoder)
-                # decode_bit returns the final raw bit XOR the decoder correction.
-                # XOR with the remaining parity to obtain the corrected logical.
-                last = ops.decode_bit(data[-1],
-                                      decoder=decoder,
-                                      parity_indices=(0,))
-                remaining = sorted(set(support) ^ {n - 1})
-                measured.append(
-                    ops.xor(last, ops.parity(*(data[i] for i in remaining))))
+            ops.submit_syndrome(data, decoder=stream)
+            corrections = ops.decoder_corrections(decoder=stream)
+            measured = tuple(
+                ops.xor(ops.parity(*(data[i] for i in support)), correction)
+                for support, correction in zip(lx, corrections, strict=True))
             ops.discard(block)
-            return tuple(measured)
+            return measured
 
         return read
 
@@ -407,39 +398,36 @@ def decoder_configuration(dem, detectors, sessions):
             rows[row].append(fault)
     faults, = dem.faults
     distribution, = faults.groups
-    configs = []
-    for i, observable in enumerate(logical_flips):
-        cfg = qec.decoder_config()
-        cfg.id, cfg.type = sessions[f"logical_{i}"], "nv-qldpc-decoder"
-        cfg.block_size, cfg.syndrome_size = faults.size, len(detectors)
-        cfg.H_sparse = qec.d_sparse(checks)
-        cfg.O_sparse = qec.d_sparse([observable])
-        cfg.D_sparse = qec.d_sparse(detectors)
-        cfg.error_rate_vec = list(distribution.probabilities)
-        cfg.decoder_custom_args = {
-            "use_sparsity": True,
-            "max_iterations": 50,
-            "bp_method": 3,
-            "composition": 1,
-            # If relay BP fails to converge, run combination-sweep OSD
-            # inside the decoder callback before returning the logical bit.
-            "use_osd": True,
-            "osd_method": 3,
-            "osd_order": 60,
-            "gamma0": 0.0,
-            "clip_value": 200.0,
-            "repeatable": True,
-            "srelay_config": {
-                "pre_iter": 5,
-                "num_sets": 10,
-                "stopping_criterion": "All",
-                "stop_nconv": 1
-            },
-            "gamma_dist": [0.1, 0.2],
-        }
-        configs.append(cfg)
+    cfg = qec.decoder_config()
+    cfg.id, cfg.type = sessions["helix"], "nv-qldpc-decoder"
+    cfg.block_size, cfg.syndrome_size = faults.size, len(detectors)
+    cfg.H_sparse = qec.d_sparse(checks)
+    cfg.O_sparse = qec.d_sparse(logical_flips)
+    cfg.D_sparse = qec.d_sparse(detectors)
+    cfg.error_rate_vec = list(distribution.probabilities)
+    cfg.decoder_custom_args = {
+        "use_sparsity": True,
+        "max_iterations": 50,
+        "bp_method": 3,
+        "composition": 1,
+        # If relay BP fails to converge, run combination-sweep OSD
+        # inside the decoder callback before returning the logical bit.
+        "use_osd": True,
+        "osd_method": 3,
+        "osd_order": 60,
+        "gamma0": 0.0,
+        "clip_value": 200.0,
+        "repeatable": True,
+        "srelay_config": {
+            "pre_iter": 5,
+            "num_sets": 10,
+            "stopping_criterion": "All",
+            "stop_nconv": 1
+        },
+        "gamma_dist": [0.1, 0.2],
+    }
     config = qec.multi_decoder_config()
-    config.decoders = configs
+    config.decoders = [cfg]
 
     return config
 

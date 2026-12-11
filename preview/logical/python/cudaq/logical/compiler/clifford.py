@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from types import MappingProxyType
 from typing import Literal, Mapping
@@ -55,6 +55,10 @@ class CliffordProjection:
 
     instructions: tuple[CliffordInstruction, ...]
     interface: CompiledInterfaceManifest
+    decoder_submissions: Mapping[str, tuple[int, ...]] = field(
+        default_factory=lambda: MappingProxyType({}), hash=False)
+    decoder_resets: Mapping[str, tuple[int, ...]] = field(
+        default_factory=lambda: MappingProxyType({}), hash=False)
 
     @property
     def record_indices(self) -> Mapping[str, int]:
@@ -135,7 +139,15 @@ def project_clifford(source: Build,
             value["measurement_start"],
             value["site_id"],
         ) for value in native["instructions"])
-    return CliffordProjection(instructions, interface)
+
+    def stream_indices(key):
+        return MappingProxyType({
+            name: tuple(indices) for name, indices in native[key].items()
+        })
+
+    return CliffordProjection(instructions, interface,
+                              stream_indices("decoder_submissions"),
+                              stream_indices("decoder_resets"))
 
 
 __all__ = ["CliffordInstruction", "CliffordProjection", "project_clifford"]

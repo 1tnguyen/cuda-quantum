@@ -38,14 +38,28 @@ def link_decoder_kernels(module):
     if not declarations:
         return module
 
-    import cudaq_qec
+    try:
+        import cudaq_qec
+    except ModuleNotFoundError as error:
+        if error.name != "cudaq_qec":
+            raise
+        raise ModuleNotFoundError(
+            "This program uses decoder device calls. To link them, install "
+            "a CUDA-Q QEC package compatible with your CUDA-Q installation "
+            "in the active Python environment (missing module 'cudaq_qec').",
+            name=error.name) from error
     from cudaq import cudaq_runtime
+
+    binding = getattr(cudaq_qec, "qec", None)
+    if binding is None or not hasattr(binding, "__name__"):
+        raise RuntimeError(
+            "incompatible CUDA-Q QEC package: missing qec binding module")
 
     with module.context:
         for name, declaration in declarations.items():
             # The registry indexes kernels by their Python binding names and
             # returns the compiled C++ symbol together with its MLIR module.
-            key = cudaq_qec.qec.__name__ + "." + name.split(".")[-1]
+            key = binding.__name__ + "." + name.split(".")[-1]
             registered = cudaq_runtime.checkRegisteredCppDeviceKernel(
                 module, key)
             if registered is None:

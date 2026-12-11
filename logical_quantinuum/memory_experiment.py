@@ -24,12 +24,14 @@ import cudaq_qec as qec
 from cudaq.logical.architectures import surface
 
 if __package__:
+    from .surface_experiment import decoded_memory
     from .helios import HELIOS_DECODER_NOISE
 else:
+    from surface_experiment import decoded_memory
     from helios import HELIOS_DECODER_NOISE
 
 
-def memory_device(distance, *, decoded=False, decoder=None):
+def memory_device(distance, *, decoder=None):
     """Specify how the abstract P0 memory program is physically realized.
 
     P0 says "prepare zero, idle, measure Z" on a logical qubit. It does not
@@ -60,12 +62,8 @@ def memory_device(distance, *, decoded=False, decoder=None):
     # experiment. Each has a concrete interleaved N/Z circuit and an attached
     # detector contract describing measurement parities and syndrome boundaries;
     # EDEM derivation uses both the circuit and that contract.
-    # With decoding enabled, these stock gadgets explicitly submit check measurements
-    # and use decode_bit for terminal readout. Their contracts describe the
-    # same physical circuit and its pre-correction observable for DEM analysis.
-    recipe = surface.interleaved_nz_definitions(distance,
-                                                decoded=decoded,
-                                                decoder=decoder)
+    recipe = (surface.interleaved_nz_definitions(distance) if decoder is None
+              else decoded_memory(distance, decoder))
 
     # Make these implementations available to QEC selection. The encoding
     # identifies how one logical qubit is represented by the code block.
@@ -184,7 +182,8 @@ def memory(num_rounds: int):
 
 if __name__ == "__main__":
     args = parse_args()
-    device = memory_device(args.distance, decoded=True)
+    stream = cql.qec.DecoderSpec("memory")
+    device = memory_device(args.distance, decoder=stream)
     logical = memory(args.num_rounds)
     p2 = cql.compile(logical,
                      pipeline=cql.compiler.pipelines.qec(),
@@ -211,11 +210,11 @@ if __name__ == "__main__":
                            pipeline=cql.compiler.pipelines.physical(),
                            device=device)
     config = qec.decoder_config()
-    config.id, = physical.decoder_sessions.values()
+    config.id = physical.decoder_sessions[stream.name]
     config.type = "nv-qldpc-decoder"
     config.stim_dem = str(cql.analysis.to_stim_dem(independent))
     config.D_sparse = qec.d_sparse(
-        cql.compiler.detector_record_indices(contracts))
+        cql.compiler.detector_record_indices(contracts, stream=stream.name))
     config.decoder_custom_args = RELAY_OPTIONS
     configuration = qec.multi_decoder_config()
     configuration.decoders = [config]

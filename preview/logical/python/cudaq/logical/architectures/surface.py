@@ -49,57 +49,61 @@ __all__ = ("SurfaceDefinitions", "SurfaceInterleavedNZDefinitions",
            "definitions", "interleaved_nz_definitions", "architecture", "wsc",
            "gadget_contract", "data_depol")
 
-# Gadget identities and the recipe data needed to construct their contracts.
-_profile_specs = {}
-# Exact projections and physical sites declared by the concrete realizations.
-_data_depol_sites = {}
+
+@dataclass
+class _SurfaceContract:
+    """The gadget owns its lazy recipe, cached contract and optional noise site."""
+
+    spec: tuple
+    site: tuple | None = None
+
+    def __call__(self, gadget):
+        match self.spec:
+            case ("contract", contract):
+                return contract
+            case ("prepare", builder, basis, prefix):
+                contract = builder._preparation_profile(gadget, basis, prefix)
+                first = builder._check_records(gadget, prefix)[0]
+            case ("memory", builder, rounds):
+                contract = builder._memory_profile(gadget, rounds)
+                first = builder._check_records(
+                    gadget, "" if rounds == 1 else "round0_")[0]
+            case ("clifford",):
+                return clifford_profile(gadget)
+            case ("readout",):
+                return gadgets.GadgetContract(gadget)
+            case ("pauli",):
+                return passthrough_profile(gadget)
+            case ("wsc", plan):
+                return _wsc.measurement_profile(plan,
+                                                name=f"{gadget.name}_analysis")
+            case _:
+                raise ValueError(
+                    f"unknown surface contract recipe {self.spec[0]!r}")
+        from cudaq.logical.compiler import compile, project_clifford
+
+        projection = project_clifford(compile(gadget), gadget=gadget.name)
+        measurement = projection.record_indices[first.name]
+        entry = next(op for op in projection.instructions
+                     if op.measurement_start == measurement)
+        port, = projection.interface.inputs or projection.interface.outputs
+        self.site = (projection, entry.site_id, port.data_carriers)
+        return contract
 
 
-def _register_contract(gadget, spec):
-    _profile_specs[gadget] = spec
-    gadget._attach_contract_factory(gadget_contract)
+def _register_contract(gadget, spec, site=None):
+    existing = gadget._contract_factory
+    if isinstance(existing, _SurfaceContract) and existing.spec == spec:
+        return
+    gadget._attach_contract_factory(_SurfaceContract(spec, site))
 
 
-@lru_cache(maxsize=None)
 def gadget_contract(gadget: gadgets.GadgetDefinition) -> gadgets.GadgetContract:
-    """Return a contract for a gadget created by this Surface recipe.
-
-    Contracts are cached by gadget identity. Unrelated gadgets raise ValueError,
-    even when they use the same code or name as a recipe gadget.
-    """
-    try:
-        spec = _profile_specs[gadget]
-    except KeyError:
-        raise ValueError(
-            "gadget does not belong to the surface recipe") from None
-    match spec:
-        case ("contract", contract):
-            return contract
-        case ("prepare", builder, basis, prefix):
-            contract = builder._preparation_profile(gadget, basis, prefix)
-            first = builder._check_records(gadget, prefix)[0]
-        case ("memory", builder, rounds):
-            contract = builder._memory_profile(gadget, rounds)
-            first = builder._check_records(gadget,
-                                           "" if rounds == 1 else "round0_")[0]
-        case ("clifford",):
-            return clifford_profile(gadget)
-        case ("readout",):
-            return gadgets.GadgetContract(gadget)
-        case ("pauli",):
-            return passthrough_profile(gadget)
-        case ("wsc", plan):
-            return _wsc.measurement_profile(plan,
-                                            name=f"{gadget.name}_analysis")
-    from cudaq.logical.compiler import compile, project_clifford
-
-    projection = project_clifford(compile(gadget), gadget=gadget.name)
-    measurement = projection.record_indices[first.name]
-    entry = next(op for op in projection.instructions
-                 if op.measurement_start == measurement)
-    port, = projection.interface.inputs or projection.interface.outputs
-    _data_depol_sites[gadget] = (projection, entry.site_id, port.data_carriers)
-    return contract
+    """Return the cached contract of a surface recipe gadget."""
+    if not isinstance(getattr(gadget, "_contract_factory", None),
+                      _SurfaceContract):
+        raise ValueError("gadget does not belong to the surface recipe")
+    return gadget.contract
 
 
 def data_depol(
@@ -133,9 +137,11 @@ def data_depol(
         raise TypeError("data_depol requires a Surface gadget contract")
     if not isinstance(projection, CliffordProjection):
         raise TypeError("data_depol requires a CliffordProjection")
-    if site != "before_syndrome" or contract.gadget not in _data_depol_sites:
+    factory = contract.gadget._contract_factory
+    if site != "before_syndrome" or not isinstance(
+            factory, _SurfaceContract) or factory.site is None:
         raise ValueError(f"gadget has no data-noise site {site!r}")
-    expected, before, carriers = _data_depol_sites[contract.gadget]
+    expected, before, carriers = factory.site
     if projection != expected:
         raise ValueError("projection does not match the gadget realization")
     return (Depolarize1Placement(before, carriers, probability),)
@@ -1520,11 +1526,11 @@ def definitions(distance: int) -> SurfaceDefinitions:
     return _family[distance]
 
 
-@lru_cache(maxsize=None)
 def interleaved_nz_definitions(distance: int,
                                *,
-                               decoded: bool = False,
-                               decoder=None) -> SurfaceInterleavedNZDefinitions:
+                               name=None,
+                               on_checks=None,
+                               readout=None) -> SurfaceInterleavedNZDefinitions:
     """Return N/Z preparations, syndrome extraction, and destructive readouts.
 
     Both zero and plus preparations include one extraction round. Contracts
@@ -1538,25 +1544,38 @@ def interleaved_nz_definitions(distance: int,
     ``measure_x_data`` changes the data to the X measurement basis and closes
     the X checks against the input syndrome.
 
-    With a DecoderSpec, each extraction submits its check bits in circuit
-    order. Each readout submits its data and returns the corrected logical
-    measurement via ``ops.decode_bit``. Its contract describes the raw observable.
-
-    Set decoded=True for one whole-shot stream shared by these gadgets, or
-    pass a DecoderSpec to control sharing when composing protocols.
+    A protocol may specialize the gadgets under a distinct symbol prefix
+    (``name``). After each extraction, ``on_checks(records)`` receives the
+    named check measurements in circuit order. At a terminal boundary,
+    ``readout(records, support)`` returns the logical bit. Records map local
+    measurement names to bundles, and support names the raw observable.
     """
-    if decoded:
-        if decoder is not None:
-            raise ValueError("select decoded=True or provide a decoder spec")
-        from cudaq.logical.qec import DecoderSpec
-        decoder = DecoderSpec("surface_memory")
+    if (on_checks is not None or readout is not None) and not name:
+        raise ValueError("specialized surface gadgets require a name")
+    if name is None:
+        return _default_interleaved(distance)
+    return _interleaved(distance, name, on_checks, readout)
+
+
+@lru_cache(maxsize=None)
+def _default_interleaved(distance):
+    return _interleaved(distance, None, None, None)
+
+
+def _interleaved(distance, name, on_checks, readout):
     from ._surface_interleaved import build_definitions
 
-    result, contracts, sites = build_definitions(distance, decoder=decoder)
+    result, contracts, sites = build_definitions(distance,
+                                                 name=name,
+                                                 on_checks=on_checks,
+                                                 readout_fn=readout)
+    locations = {
+        gadget: (projection, before, carriers)
+        for gadget, projection, before, carriers in sites
+    }
     for contract in contracts:
-        _register_contract(contract.gadget, ("contract", contract))
-    for gadget, projection, before, carriers in sites:
-        _data_depol_sites[gadget] = (projection, before, carriers)
+        _register_contract(contract.gadget, ("contract", contract),
+                           locations.get(contract.gadget))
     return result
 
 

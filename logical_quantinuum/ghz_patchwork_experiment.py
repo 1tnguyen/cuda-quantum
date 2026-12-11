@@ -31,12 +31,11 @@ from collections import Counter
 
 import cudaq
 import cudaq.logical as cql
-from cudaq.logical.architectures import surface
 
 if __package__:
-    from .surface_experiment import run_decoded
+    from .surface_experiment import decoded_memory, run_decoded
 else:
-    from surface_experiment import run_decoded
+    from surface_experiment import decoded_memory, run_decoded
 
 
 @cudaq.kernel
@@ -58,7 +57,7 @@ def ghz_surgery(n: int, x_basis: bool):
 def run(n, distance, rounds, basis, p, shots):
     decoder = cql.qec.DecoderSpec('ghz_surgery_decoder',
                                   num_observables=n)
-    memory = surface.interleaved_nz_definitions(distance, decoder=decoder)
+    memory = decoded_memory(distance, decoder)
     # Build each seam orientation once. The P2 rungs and their EDEMs share it.
     seams = [
         zz_surgery(memory.code, distance, bottom=bool(i), decoder=decoder)

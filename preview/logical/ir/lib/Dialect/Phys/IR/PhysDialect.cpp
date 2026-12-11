@@ -6010,6 +6010,14 @@ LogicalResult SubmitSyndromeOp::verify() {
   return success();
 }
 
+LogicalResult DecoderCorrectionsOp::verify() {
+  auto width = getDecoderNumObservablesAttr();
+  if (getNumResults() == 0 ||
+      (width ? width.getInt() : 1) != static_cast<int64_t>(getNumResults()))
+    return emitOpError("requires one i1 result per decoder observable");
+  return success();
+}
+
 LogicalResult DecodeBitOp::verify() {
   if (getRecords().empty())
     return emitOpError("requires at least one physical record or i1 input");
@@ -7123,7 +7131,7 @@ static SmallVector<StringRef, 4> expectedScheduleDataDependencies(
 }
 
 std::optional<std::string> qlx::phys::decoderScheduleResource(Operation *op) {
-  if (!isa<SubmitSyndromeOp, DecodeBitOp>(op))
+  if (!isa<SubmitSyndromeOp, DecodeBitOp, DecoderCorrectionsOp>(op))
     return std::nullopt;
   StringRef name = op->getAttrOfType<FlatSymbolRefAttr>("decoder").getValue();
   // The schedule row format uses commas and pipes as delimiters.

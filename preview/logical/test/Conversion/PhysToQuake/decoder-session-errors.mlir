@@ -49,3 +49,15 @@ phys.graph @entry on @m : (i1) -> () {
   %r = phys.decode_bit %bit {decoder = @s, decoder_num_observables = 3 : i64, event_id = "second"} : i1 -> i1
   phys.return
 }
+
+
+// -----
+
+phys.machine @m {
+  phys.resource_class @q {count = 1 : i64, kind = "qubit", native_actions = []}
+}
+phys.graph @entry on @m : () -> () {
+  // expected-error@+1 {{requires one i1 result per decoder observable}}
+  %r = phys.decoder_corrections {decoder = @s, decoder_num_observables = 2 : i64, event_id = "bad_width"} : i1
+  phys.return
+}

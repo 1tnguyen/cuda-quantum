@@ -75,7 +75,8 @@ def _decoder_binding(physical):
 
     def visit(view):
         op = view.operation
-        if op.name in ("phys.decode_bit", "phys.submit_syndrome"):
+        if op.name in ("phys.decode_bit", "phys.submit_syndrome",
+                       "phys.decoder_corrections"):
             attrs = op.attributes
             bindings.add(
                 DecoderSpec(

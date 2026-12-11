@@ -5744,13 +5744,14 @@ class _P2ToP3:
                     self._record_ids_by_value[result] = tuple(records)
                     self._assign(operation, local_values, (result,))
                     continue
-                if name in ("fabric.submit_syndrome", "fabric.decode_bit"):
+                if name in ("fabric.submit_syndrome", "fabric.decode_bit",
+                            "fabric.decoder_corrections"):
                     records = [
                         record for operand in operands for record in (
                             operand if isinstance(operand, tuple) else (
                                 operand,))
                     ]
-                    if not records or any(record is None for record in records):
+                    if any(record is None for record in records):
                         raise ValueError(
                             f"{name} has no physical decoder input")
                     mnemonic = name.split(".")[1]
@@ -5766,8 +5767,7 @@ class _P2ToP3:
                         operands=records,
                         results=[v.type for v in operation.results],
                         attributes=attrs)
-                    if operation.results:
-                        self._assign(operation, local_values, (result.result,))
+                    self._assign(operation, local_values, tuple(result.results))
                     continue
                 if name == "fabric.xor":
                     conditioned = [self._condition(value) for value in operands]

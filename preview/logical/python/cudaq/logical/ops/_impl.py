@@ -396,6 +396,12 @@ def submit_syndrome(bits, *, decoder, round=None):
                                                      round=round)
 
 
+def decoder_corrections(*, decoder, reset=False):
+    """Read one bit per model observable. Set reset to start a fresh window."""
+    return require_trace("decoder_corrections").decoder_corrections(
+        decoder=decoder, reset=reset)
+
+
 def decode_bit(bits, *, decoder, parity_indices=None, invert=False):
     """Submit terminal measurements and return their decoder-corrected parity."""
     return require_trace("decode_bit").decode_bit(bits,

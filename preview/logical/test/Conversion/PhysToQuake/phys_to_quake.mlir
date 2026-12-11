@@ -628,5 +628,5 @@ phys.graph @entry on @m : () -> i1 {
 // CHECK: call @cudaq_qec.enqueue_syndromes
 // CHECK: quake.discriminate %[[MEAS]]
 // CHECK: call @cudaq_qec.get_corrections
-// CHECK: arith.xori
 // CHECK: call @free
+// CHECK: arith.xori

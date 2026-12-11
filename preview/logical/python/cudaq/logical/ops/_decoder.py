@@ -28,9 +28,6 @@ class DecoderBuilder:
         if self._decoder_dialect == "phys":
             types = (PhysicalRecord, LogicalBool)
         elif terminal:
-            if sequence:
-                raise TypeError(
-                    "fabric.decode_bit expects a measurement bundle or scalar")
             types = (LogicalBool, MeasurementBits)
         else:
             types = (LogicalBool, MeasurementBits, SyndromeValue)
@@ -71,6 +68,18 @@ class DecoderBuilder:
         # within this trace. An earlier explicit tag must not rewind it.
         self._decoder_rounds[decoder.name] = max(
             self._decoder_rounds.get(decoder.name, 0), round + 1)
+
+    def decoder_corrections(self, *, decoder, reset=False):
+        attrs = self._decoder_attrs("decoder_corrections", decoder)
+        if type(reset) is not bool:
+            raise TypeError("reset must be a Boolean")
+        if reset:
+            attrs["reset"] = ir.BoolAttr.get(True, self.context)
+        op = self._emit(f"{self._decoder_dialect}.decoder_corrections",
+                        results=[ir.IntegerType.get_signless(1, self.context)] *
+                        decoder.num_observables,
+                        attributes=attrs)
+        return tuple(LogicalBool(value, owner=self) for value in op.results)
 
     def decode_bit(self, bits, *, decoder, parity_indices=None, invert=False):
         operands = self._decoder_operands(bits, terminal=True)

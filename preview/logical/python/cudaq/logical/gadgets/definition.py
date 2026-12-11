@@ -254,7 +254,11 @@ class GadgetDefinition(ImmutableValue):
 
     @property
     def outcome_map(self) -> OutcomeMap | None:
-        """Return the one typed explicit or compiler-derived outcome map."""
+        """Return the signed raw measurement parities used to construct the model.
+
+        A decoder correction contributes zero to these affine expressions.
+        The executable gadget returns the corrected runtime values.
+        """
 
         if self.spec is not None:
             return self.spec.outcome_map

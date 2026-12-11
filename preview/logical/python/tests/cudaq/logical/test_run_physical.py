@@ -9,6 +9,7 @@
 
 import gc
 import math
+import sys
 
 import pytest
 
@@ -469,6 +470,19 @@ def decoded_readout() -> bool:
     return cql.ops.decode_bit(terminal, decoder=logical_z, invert=True)
 
 
+vector_stream = cql.qec.DecoderSpec("vector", num_observables=2)
+
+
+@cql.protocol
+def vector_readout() -> tuple[bool, bool]:
+    patch = cql.prepare_zero(allocate())
+    patch, raw = cql.mpp(Z(patch[0]))
+    cql.ops.submit_syndrome(raw, decoder=vector_stream)
+    a, b = cql.ops.decoder_corrections(decoder=vector_stream)
+    cql.discard(patch)
+    return cql.xor(raw, a), cql.xor(raw, b)
+
+
 def decoder_quake(build):
     # Inspect the portable kernel declarations before linking a target provider.
     from cudaq.mlir._mlir_libs import _qlxRuntime
@@ -479,18 +493,105 @@ def decoder_quake(build):
 
 
 @pytest.mark.parametrize("native", [True, False])
-def test_decoder_protocol_submits_measurements(native):
+@pytest.mark.parametrize("protocol,packets", [(decoded_readout, 2),
+                                              (vector_readout, 1)])
+def test_decoder_protocol_submits_measurements(native, protocol, packets):
     if native:
-        build = physical_build(decoded_readout)
+        build = physical_build(protocol)
     else:
         from cudaq.logical.compiler.physical_lower import _P2ToP3
-        build = _P2ToP3(cql.compile(decoded_readout), DEVICE).project(
+        build = _P2ToP3(cql.compile(protocol), DEVICE).project(
             pipeline=cql.compiler.pipelines.physical(), experiment=None)
     quake = str(decoder_quake(build))
     assert quake.count("call @cudaq_qec.reset_decoder(") == 1
-    assert quake.count("call @cudaq_qec.enqueue_syndromes(") == 2
+    assert quake.count("call @cudaq_qec.enqueue_syndromes(") == packets
     assert quake.count("call @cudaq_qec.get_corrections(") == 1
     assert "!cc.sequence<!quake.measure>" in quake
+
+
+def test_decoder_link_reports_missing_qec(monkeypatch):
+    monkeypatch.setitem(sys.modules, "cudaq_qec", None)
+    with pytest.raises(
+            ModuleNotFoundError,
+            match="decoder device calls.*install.*CUDA-Q QEC") as exc:
+        physical_build(decoded_readout).to_quake()
+    assert exc.value.name == "cudaq_qec"
+
+
+def test_decoder_free_lowering_without_qec(monkeypatch):
+    monkeypatch.setitem(sys.modules, "cudaq_qec", None)
+    assert "cudaq_qec." not in str(physical_build(computed_booleans).to_quake())
+
+
+def test_decoder_link_reports_incompatible_binding(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setitem(sys.modules, "cudaq_qec", SimpleNamespace())
+    with pytest.raises(RuntimeError, match="missing qec binding module"):
+        physical_build(decoded_readout).to_quake()
+
+
+def test_decoder_link_rejects_incompatible_signature(monkeypatch):
+    from types import SimpleNamespace
+    from cudaq import cudaq_runtime
+
+    monkeypatch.setitem(sys.modules, "cudaq_qec",
+                        SimpleNamespace(qec=SimpleNamespace(__name__="qec")))
+    monkeypatch.setattr(
+        cudaq_runtime, "checkRegisteredCppDeviceKernel", lambda module, key:
+        ("wrong", "module { func.func private @wrong() }"))
+    with pytest.raises(TypeError, match="requires.*got"):
+        physical_build(decoded_readout).to_quake()
+
+
+@pytest.mark.parametrize("clear", [False, True])
+def test_joint_corrections_and_window_lifetime(clear):
+    """One terminal bundle, two overlapping parities, one feed-forward gate."""
+    qec = pytest.importorskip("cudaq_qec")
+    cudaq.set_target("stim")
+    stream = cql.qec.DecoderSpec("joint", num_observables=2)
+    builder = PhysicalBuilder("joint_window", architecture=machine)
+    a, shared, b, target = builder.acquire(machine.qubits, count=4)
+    # A deterministic X fault on carrier a changes only the first parity.
+    a = builder.apply(actions.X, a)
+    bits = [builder.measure(q) for q in (a, shared, b)]
+    builder.submit_syndrome(bits, decoder=stream)
+    first, second = builder.decoder_corrections(decoder=stream, reset=clear)
+    raw = builder.parity(*bits[:2])
+    corrected = builder.parity(raw, first)
+    other = builder.parity(*bits[1:], second)
+    # Flip an initially-one target iff the corrected result is true.
+    target = builder.apply(actions.X, target)
+    target, = builder.cond(corrected,
+                           carries=(target,),
+                           then=lambda q: (builder.apply(actions.X, q),),
+                           else_=lambda q: (q,))
+    quiet = builder.measure(target)
+    # The second window supplies an all-zero syndrome.
+    builder.submit_syndrome((bits[1], bits[2], bits[1]), decoder=stream)
+    later, _ = builder.decoder_corrections(decoder=stream)
+    build = builder.finish(raw, corrected, other, builder.parity(quiet), later)
+    assert str(
+        decoder_quake(build)).count("call @cudaq_qec.enqueue_syndromes(") == 2
+
+    config = qec.decoder_config()
+    config.id = build.decoder_sessions[stream.name]
+    config.type = "multi_error_lut"
+    config.block_size = 1
+    config.syndrome_size = 1
+    config.H_sparse = qec.d_sparse([[0]])
+    config.O_sparse = qec.d_sparse([[0], []])
+    config.D_sparse = qec.d_sparse([[0, 1, 2]])
+    config.error_rate_vec = [.01]
+    config.decoder_custom_args = {"lut_error_depth": 1}
+    model = qec.multi_decoder_config()
+    model.decoders = [config]
+    try:
+        assert qec.configure_decoders(model) == 0
+        assert cudaq.run(
+            build, shots_count=8) == [[True, False, False, True, not clear]] * 8
+    finally:
+        qec.finalize_decoders()
 
 
 def test_conditional_cannot_consume_an_uncarried_carrier():
@@ -518,6 +619,7 @@ def test_wide_syndrome_round_keeps_its_stream():
         build.decoder_sessions["other"] = 2
     calls = {}
     tags = []
+    widths = []
 
     def collect(view):
         op = view.operation
@@ -528,6 +630,9 @@ def test_wide_syndrome_round_keeps_its_stream():
                 calls.setdefault(callee, []).append(session)
                 if callee == "cudaq_qec.enqueue_syndromes":
                     tags.append(op.operands[2].owner.attributes["value"].value)
+                    sequence = op.operands[1].owner
+                    widths.append(
+                        sequence.operands[1].owner.attributes["value"].value)
         return mlir_ir.WalkResult.ADVANCE
 
     module = decoder_quake(build)
@@ -535,6 +640,7 @@ def test_wide_syndrome_round_keeps_its_stream():
     assert sorted(calls["cudaq_qec.reset_decoder"]) == [0, 1]
     assert calls["cudaq_qec.enqueue_syndromes"] == [1, 1, 0, 1, 0]
     assert tags == [3, 3, 0, 0, 0]
+    assert widths == [64, 1, 1, 1, 1]
     assert calls["cudaq_qec.get_corrections"] == [1, 0]
 
 
